@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  BOARDS, DOOR_KIT, KITS, applyIrLearned, capabilities, defaultConfig, checkConfig, kitConfig, kitsFor, parseConfig, parseReport,
-  partProblems, pinUses, type Board, type RoomConfig,
+  BOARDS, DOOR_KIT, KITS, S3_CONTROLLER, S3_DOOR_KIT, applyIrLearned, capabilities, defaultConfig, defaultPart, defaultScreen,
+  checkConfig, isSim, kitConfig, kitsFor, parseConfig, parseReport, partProblems, pinUses, type Board, type RoomConfig,
 } from "./room-config";
 
 describe("kits", () => {
@@ -21,6 +21,7 @@ describe("kits", () => {
     expect(kitsFor("esp32-cam").map((k) => k.id)).toEqual(["controller"]);
     expect(kitsFor("wokwi-door").map((k) => k.id)).toEqual(["door"]);
     expect(kitsFor("esp32-devkit").map((k) => k.id)).toEqual(["door", "controller"]);
+    expect(kitsFor("wokwi-s3").map((k) => k.id)).toEqual(["door", "controller"]);
   });
   it("hands out copies, not the template", () => {
     const a = kitConfig("door", "wokwi-door")!;
@@ -65,9 +66,13 @@ describe("pin checks", () => {
     expect(pinUses(DOOR_KIT)).toHaveLength(2 + 8 + 2 + 2 + 1 + 2 + 1 + 1 + 1);
     expect(new Set(pinUses(DOOR_KIT).map((u) => u.pin)).size).toBe(20);
   });
-  it("board tables never offer flash or serial pins", () => {
-    for (const b of Object.values(BOARDS))
-      for (const p of [1, 3, 6, 7, 8, 9, 10, 11]) expect(b.pins).not.toContain(p);
+  it("board tables never offer flash, PSRAM, USB, serial or S3 strapping pins", () => {
+    for (const b of Object.values(BOARDS)) {
+      const taken = b.chip === "esp32s3"
+        ? [0, 3, 19, 20, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 43, 44, 45, 46]   // N16R8: octal PSRAM on 33-37
+        : [1, 3, 6, 7, 8, 9, 10, 11];
+      for (const p of taken) expect(b.pins, `${b.label} GPIO ${p}`).not.toContain(p);
+    }
   });
 });
 
@@ -136,5 +141,62 @@ describe("learning the air-con remote", () => {
     expect(applyIrLearned(cam(), null)).toBeNull();
     const once = applyIrLearned(cam(), { protocol: "GREE" })!;
     expect(applyIrLearned(once, { protocol: "GREE" })).toBeNull();
+  });
+});
+
+describe("ESP32-S3 (Wokwi) and the colour screen", () => {
+  it("is a simulated board with the S3 pin rules", () => {
+    expect(isSim("wokwi-s3")).toBe(true);
+    expect(isSim("wokwi-door")).toBe(true);
+    expect(isSim("esp32-devkit")).toBe(false);
+    // 34-39 are plain pins on the S3 (only 38 and 39 are free on an N16R8)
+    expect(checkConfig("wokwi-s3", { lights: { pin: 38 }, leds: { ok: 39, no: 40 } }).errors).toEqual([]);
+    // and the ESP32's start-up pin warnings don't apply
+    expect(checkConfig("wokwi-s3", { lights: { pin: 2 }, presence: { pir: 12 } }).warnings.join(" ")).not.toMatch(/start/);
+    expect(checkConfig("wokwi-s3", { lights: { pin: 35 } }).errors.join(" ")).toMatch(/GPIO 35 is not free on the Simulated ESP32-S3/);
+  });
+  it("both S3 kits use the colour screen and IR with its receiver", () => {
+    for (const kit of [S3_DOOR_KIT, S3_CONTROLLER]) {
+      expect(kit.display?.type).toBe("st7789");
+      expect(kit.ac).toMatchObject({ type: "ir", tx: 4, rx: 5 });
+      expect(capabilities(kit)).toMatchObject({ message: true, ac: "ir", irLearn: true });
+    }
+    expect(capabilities(S3_DOOR_KIT).checkIn).toBe(true);
+    expect(capabilities(S3_CONTROLLER).checkIn).toBe(false);
+  });
+  it("the S3 door kit fits in the firmware's setup slot", () => {
+    for (const kit of [S3_DOOR_KIT, S3_CONTROLLER]) expect(JSON.stringify(kit).length).toBeLessThanOrEqual(1024);
+    expect(new Set(pinUses(S3_DOOR_KIT).map((u) => u.pin)).size).toBe(pinUses(S3_DOOR_KIT).length);
+  });
+  it("lists the TFT's pins, backlight optional", () => {
+    const tft = { type: "st7789", sck: 12, mosi: 11, cs: 10, dc: 14, rst: 13 } as const;
+    expect(pinUses({ display: tft }).map((u) => u.pin)).toEqual([12, 11, 10, 14, 13]);
+    expect(pinUses({ display: { ...tft, bl: 21 } })).toHaveLength(6);
+    expect(checkConfig("wokwi-s3", { display: { ...tft, cs: 12 } }).errors.join(" ")).toMatch(/GPIO 12 is used twice/);
+    expect(checkConfig("wokwi-s3", { display: { ...tft, dc: Number.NaN } }).errors.join(" ")).toMatch(/needs a pin number/);
+  });
+  it("reads both screen types, and old setups as the OLED", () => {
+    expect(parseConfig({ display: { sda: 21, scl: 22 } })!.display).toEqual({ sda: 21, scl: 22 });
+    expect(parseConfig({ display: { type: "ssd1306", sda: 8, scl: 9 } })!.display).toEqual({ type: "ssd1306", sda: 8, scl: 9 });
+    expect(parseConfig({ display: { type: "st7789", sck: 12, mosi: 11, cs: 10, dc: 14, rst: 13, bl: 21, x: 1 } })!.display)
+      .toEqual({ type: "st7789", sck: 12, mosi: 11, cs: 10, dc: 14, rst: 13, bl: 21 });
+    expect(parseConfig({ display: { type: "hologram", pin: 1 } })!.display).toBeUndefined();
+  });
+  it("a fresh screen of either type is valid on every board", () => {
+    for (const b of Object.keys(BOARDS) as Board[])
+      for (const t of ["ssd1306", "st7789"] as const)
+        expect(checkConfig(b, { display: defaultScreen(b, t) }).errors, `${t} on ${b}`).toEqual([]);
+  });
+  it("every part can be switched on, on the S3, with valid pins", () => {
+    for (const part of ["lock", "keypad", "display", "leds", "buzzer", "presence", "lights", "ac", "temperature", "ring", "status_led"] as const) {
+      const v = defaultPart("wokwi-s3", part);
+      expect(v, part).toBeDefined();
+      const cfg = { [part]: v } as RoomConfig;
+      if (part === "keypad") cfg.lock = defaultPart("wokwi-s3", "lock") as RoomConfig["lock"];
+      expect(checkConfig("wokwi-s3", cfg).errors, part).toEqual([]);
+    }
+  });
+  it("defaults to the S3 door kit", () => {
+    expect(defaultConfig("wokwi-s3")).toEqual(S3_DOOR_KIT);
   });
 });

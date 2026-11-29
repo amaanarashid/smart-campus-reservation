@@ -16,8 +16,10 @@ const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", 
  * a room chip narrows it to one. Today's current hour is highlighted, with a
  * live busyness label - like Google Maps, but from real reservations.
  */
-export default function PopularTimes({ rooms, openHour = 8, closeHour = 22 }: {
+export default function PopularTimes({ rooms, openHour = 8, closeHour = 22, combined = false }: {
   rooms: { id: string; name: string }[];
+  /** Only the total over all rooms, no per-room chips (rooms are assigned, not chosen). */
+  combined?: boolean;
   openHour?: number;
   closeHour?: number;
 }) {
@@ -69,7 +71,7 @@ export default function PopularTimes({ rooms, openHour = 8, closeHour = 22 }: {
         </Select>
       </div>
 
-      {rooms.length > 1 && (
+      {rooms.length > 1 && !combined && (
         <div className="flex flex-wrap gap-1.5 pt-3">
           {[{ id: "all", name: "All rooms" }, ...rooms].map((r) => (
             <button key={r.id} onClick={() => setRoom(r.id)}

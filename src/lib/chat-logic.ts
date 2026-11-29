@@ -8,7 +8,8 @@ import { addDays, fmtTime, myAt, myDateKey, myWeekday } from "./time";
  * be unit-tested.
  */
 
-export type IntentKind = "availability" | "rules" | "list" | "mine" | "other";
+/** missed = missed bookings: no-shows, strikes, booking limits, "can't make it" (upgrade-strikes.sql) */
+export type IntentKind = "availability" | "rules" | "list" | "mine" | "missed" | "other";
 export type PartOfDay = "morning" | "afternoon" | "evening";
 
 export interface Intent {
@@ -270,6 +271,18 @@ export function parsePart(q: string): PartOfDay | null {
   return null;
 }
 
+/**
+ * A message that is only a greeting or a thank-you ("hi", "hello!", "salam",
+ * "thanks", "terima kasih"). Answered with a friendly fixed reply instead of
+ * "I can only help with ...". Anything more than that is a real question.
+ */
+export function smallTalk(q: string): "hello" | "thanks" | null {
+  const t = q.toLowerCase().replace(/[!.?,~:)(]+/g, " ").replace(/\s+/g, " ").trim();
+  if (/^(hi+|hello+|helo|hey+|hai|yo|salam|assalamualaikum|assalamu ?alaikum|good (morning|afternoon|evening)|morning|selamat (pagi|petang|tengah hari|malam)|help|what can you do|apa (yang )?(awak|kamu|anda) boleh buat)( there| assistant| bot)?$/.test(t)) return "hello";
+  if (/^(ok(ay)? )?(thanks?|thank you|thx|ty|tq|terima kasih|tqvm|cheers)( so much| a lot| banyak)?$/.test(t)) return "thanks";
+  return null;
+}
+
 /** Deterministic intent parser, used as-is offline and as a safety net under the LLM. */
 export function parseIntent(q: string, facilities: FacLike[], now: Date = new Date()): Intent {
   const t = q.toLowerCase();
@@ -279,6 +292,19 @@ export function parseIntent(q: string, facilities: FacLike[], now: Date = new Da
   // the question is about what exists, not about what is free.
   let intent: IntentKind = "other";
   if (
+    /\b(no[- ]?shows?|strikes?|penali[sz]ed|penalty|banned)\b/.test(t) ||
+    /\bmiss(ed|ing)?\s+(a|my|the|\d+)?\s*(booking|bookings|reservation|reservations|slot)\b/.test(t) ||
+    /\b(didn'?t|did not|never)\s+(show|turn)\s+up\b/.test(t) ||
+    /\b(can'?t|cannot|can not|won'?t|unable to)\s+(make it|come|attend|go)\b/.test(t) ||
+    /\bnot\s+(coming|going to make it)\b/.test(t) ||
+    /\bwhy\s+(can'?t|cannot|can not)\s+i\s+(book|reserve)\b/.test(t) ||
+    /\b(why am i|am i)\s+(limited|blocked|restricted)\b/.test(t) ||
+    /\b(tidak|tak)\s+(hadir|datang|dapat datang|boleh datang|sempat datang)\b/.test(t) ||
+    /\b(terlepas|ponteng)\s+tempahan\b/.test(t) ||
+    /\bkenapa\s+(saya|aku)\s+(tidak|tak)\s+(boleh|dapat)\s+(tempah|book)\b/.test(t) ||
+    /\b(saya|aku)\s+(dihadkan|disekat)\b/.test(t)
+  ) intent = "missed";
+  else if (
     /\b(my|mine)\b.*\b(booking|bookings|reservation|reservations|slot|slots)\b/.test(t) ||
     /\b(did|have)\s+i\s+(book|booked|reserve|reserved)\b/.test(t) ||
     /\bi\s+(have|booked|reserved)\b.*\b(booking|reservation|slot|court|room)/.test(t) ||
@@ -303,9 +329,10 @@ export function parseIntent(q: string, facilities: FacLike[], now: Date = new Da
   ) intent = "list";
   else if (
     /\bhow long\b/.test(t) ||
-    /\b(opens|opening|close|closes|closing|operating)\b/.test(t) ||
+    /\b(opens|opening|close|closes|closing|operating|timing|timings)\b/.test(t) ||
+    /\b(open|business)\s+hours\b/.test(t) ||
     /\bwhat time\b.*\bopen\b/.test(t) ||
-    /\b(buka|tutup|waktu operasi|berapa lama)\b/.test(t)
+    /\b(buka|tutup|waktu operasi|berapa lama)\b/.test(t) || /\b(waktu|masa|jam)\s+(operasi|buka)\b/.test(t)
   ) intent = "rules";
   else if (
     /\b(free|available|availability|book|booking|slot|slots|vacant|empty|taken|busy|when|any|open|kosong)\b/.test(t) ||
@@ -360,7 +387,7 @@ export function withContext(cur: Intent, history: Intent[]): Intent {
 
 /** Is this clear enough to answer without asking the AI to read the question as well? */
 export function understoodLocally(it: Intent): boolean {
-  if (it.intent === "mine" || it.intent === "list") return true;
+  if (it.intent === "mine" || it.intent === "list" || it.intent === "missed") return true;
   return (it.intent === "availability" || it.intent === "rules") && it.facility !== null;
 }
 
@@ -369,7 +396,7 @@ export function sanitiseIntent(raw: unknown): Partial<Intent> {
   if (!raw || typeof raw !== "object") return {};
   const r = raw as Record<string, unknown>;
   const out: Partial<Intent> = {};
-  if (["availability", "rules", "list", "mine", "other"].includes(r.intent as string))
+  if (["availability", "rules", "list", "mine", "missed", "other"].includes(r.intent as string))
     out.intent = r.intent as IntentKind;
   if (typeof r.facility === "string" && r.facility.trim()) out.facility = r.facility.trim().slice(0, 80);
   if (typeof r.date === "string" && /^20\d\d-\d{2}-\d{2}$/.test(r.date)) out.date = r.date;

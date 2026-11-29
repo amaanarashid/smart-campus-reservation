@@ -14,28 +14,38 @@
  */
 
 // ------------------------------------------------------------------ boards --
+// chip: which pin rules apply. sim: runs in Wokwi (a zip download, not a USB install).
 export const BOARDS = {
   "wokwi-door": {
-    label: "Simulated door (Wokwi)", short: "Simulated",
+    label: "Simulated door (Wokwi)", short: "Simulated", chip: "esp32", sim: true,
     pins: [0, 2, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 39],
   },
+  // Wokwi's ESP32-S3-DevKitC-1, with the pins a real S3 N16R8 has free: flash
+  // (26-32) and octal PSRAM (33-37) are taken, 19/20 are USB, 43/44 the serial
+  // monitor, 0/3/45/46 are strapping pins. 48 is the on-board RGB LED.
+  "wokwi-s3": {
+    label: "Simulated ESP32-S3 (Wokwi)", short: "Simulated S3", chip: "esp32s3", sim: true,
+    pins: [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 38, 39, 40, 41, 42, 47, 48],
+  },
   "esp32-devkit": {
-    label: "ESP32 DevKit", short: "ESP32",
+    label: "ESP32 DevKit", short: "ESP32", chip: "esp32", sim: false,
     pins: [0, 2, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 39],
   },
   // AI-Thinker ESP32-CAM: the camera, PSRAM and SD card take most pins. These
   // stay free as long as the SD card is not used (the camera keeps its own).
   "esp32-cam": {
-    label: "ESP32-CAM", short: "ESP32-CAM",
+    label: "ESP32-CAM", short: "ESP32-CAM", chip: "esp32", sim: false,
     pins: [2, 4, 12, 13, 14, 15, 33],
   },
 } as const;
 export type Board = keyof typeof BOARDS;
 export const isBoard = (b: unknown): b is Board => typeof b === "string" && b in BOARDS;
+/** Runs in Wokwi: the app hands out a zip, not a USB install. */
+export const isSim = (b: Board) => BOARDS[b].sim;
 
-/** ESP32 pins that can only read (no output, no internal pull-up). */
+/** ESP32 pins that can only read (no output, no internal pull-up). The S3 has none. */
 const INPUT_ONLY = new Set([34, 35, 36, 39]);
-/** Pins the chip reads at power-on. Usable, but what is wired there matters. */
+/** ESP32 pins the chip reads at power-on. Usable, but what is wired there matters. (The S3's are not offered at all.) */
 const STRAPPING: Record<number, string> = {
   0: "GPIO 0 must be high when the board starts, or it waits for new firmware.",
   2: "GPIO 2 must be low (or not connected) while installing firmware. Unplug what is on it if installing fails.",
@@ -68,10 +78,23 @@ export type AcConfig =
       temp: number; mode: (typeof AC_MODES)[number]; fan: (typeof AC_FANS)[number];
     };
 
+/**
+ * The screen: the SSD1306 128x64 OLED on I2C (no type = this one, as in
+ * setups saved before the colour screen), or a 1.47" ST7789 172x320 colour
+ * TFT on SPI. bl = backlight pin; left out, the backlight is always on.
+ * In Wokwi an ILI9341 stands in for the ST7789 (same wiring).
+ */
+export type DisplayConfig =
+  | { type?: "ssd1306"; sda: number; scl: number }
+  | { type: "st7789"; sck: number; mosi: number; cs: number; dc: number; rst: number; bl?: number };
+export const SCREEN_LABEL = { ssd1306: "OLED 128x64 (I2C)", st7789: "Colour TFT 172x320 (SPI)" } as const;
+export type ScreenType = keyof typeof SCREEN_LABEL;
+export const screenType = (d: DisplayConfig): ScreenType => (d.type === "st7789" ? "st7789" : "ssd1306");
+
 export interface RoomConfig {
   lock?: { servo: number; door: number };           // servo lock + door switch (closed = LOW)
   keypad?: { rows: number[]; cols: number[] };      // 4 x 4
-  display?: { sda: number; scl: number };           // SSD1306 128x64 OLED at 0x3C
+  display?: DisplayConfig;
   leds?: { ok: number; no: number };
   buzzer?: { pin: number };
   presence?: { pir: number; people?: number };      // people = Wokwi's "occupants" switch
@@ -131,16 +154,44 @@ export const DOOR_KIT: RoomConfig = {
 
 const IR_DEFAULTS = { temp: 24, mode: "cool", fan: "auto" } as const;
 
+/** The colour screen on the S3's hardware SPI pins (11 = MOSI, 12 = SCK). */
+const S3_TFT: DisplayConfig = { type: "st7789", sck: 12, mosi: 11, cs: 10, dc: 14, rst: 13, bl: 21 };
+
+/**
+ * Door kit on the Wokwi S3: the colour screen, keypad, lock and IR air-con
+ * with its receiver (for Learn). Uses 24 of the 25 free pins.
+ */
+export const S3_DOOR_KIT: RoomConfig = {
+  lock: { servo: 16, door: 17 },
+  keypad: { rows: [1, 2, 42, 41], cols: [40, 39, 38, 47] },
+  display: S3_TFT,
+  leds: { ok: 18, no: 8 },
+  buzzer: { pin: 9 },
+  presence: { pir: 7, people: 15 },
+  lights: { pin: 6 },
+  ac: { type: "ir", tx: 4, rx: 5, ...IR_DEFAULTS },
+};
+
+/** Room controller on the S3: the parts bought for it (colour screen, IR LED + receiver) plus motion, lights, temperature. */
+export const S3_CONTROLLER: RoomConfig = {
+  display: S3_TFT,
+  presence: { pir: 7, people: 15 },
+  lights: { pin: 16 },
+  ac: { type: "ir", tx: 4, rx: 5, ...IR_DEFAULTS },
+  temperature: { type: "dht22", pin: 6 },
+};
+
 export const KITS = [
   {
     id: "door", label: "Door kit",
     blurb: "Keypad check-in, lock, screen, lights, air-con relay and the end-of-booking ring.",
-    configs: { "wokwi-door": DOOR_KIT, "esp32-devkit": DOOR_KIT } as Partial<Record<Board, RoomConfig>>,
+    configs: { "wokwi-door": DOOR_KIT, "wokwi-s3": S3_DOOR_KIT, "esp32-devkit": DOOR_KIT } as Partial<Record<Board, RoomConfig>>,
   },
   {
     id: "controller", label: "Room controller",
     blurb: "No door: motion sensor, lights and an IR air-con. Students check in from the app.",
     configs: {
+      "wokwi-s3": S3_CONTROLLER,
       "esp32-cam": {
         presence: { pir: 13 },
         lights: { pin: 12 },
@@ -174,6 +225,16 @@ export const kitConfig = (kit: KitId, board: Board): RoomConfig | null => {
 export const defaultConfig = (board: Board): RoomConfig =>
   kitConfig("door", board) ?? kitConfig("controller", board) ?? {};
 
+/** Pins for a screen of this type on this board, e.g. when switching OLED <-> TFT. */
+export function defaultScreen(board: Board, type: ScreenType): DisplayConfig {
+  const s3 = BOARDS[board].chip === "esp32s3";
+  if (type === "st7789")
+    return s3 ? structuredClone(S3_TFT) : board === "esp32-cam"
+      ? { type: "st7789", sck: 14, mosi: 13, cs: 15, dc: 2, rst: 12 }            // no backlight pin left: always on
+      : { type: "st7789", sck: 18, mosi: 23, cs: 5, dc: 16, rst: 17, bl: 4 };    // the ESP32's VSPI pins
+  return s3 ? { sda: 8, scl: 9 } : board === "esp32-cam" ? { sda: 13, scl: 15 } : { sda: 21, scl: 22 };
+}
+
 /** Pins a part would use if switched on with no other information. */
 export function defaultPart(board: Board, part: Part): RoomConfig[Part] {
   for (const k of KITS) {
@@ -181,7 +242,13 @@ export function defaultPart(board: Board, part: Part): RoomConfig[Part] {
     if (c) return structuredClone(c);
   }
   // nothing in a kit: pick the first free pins later in the editor
+  if (BOARDS[board].chip === "esp32s3") switch (part) {
+    case "ring": return { pin: 48, pixels: 16 };
+    case "status_led": return { pin: 2 };
+    default: break;
+  }
   switch (part) {
+    case "display": return defaultScreen(board, "ssd1306");
     case "temperature": return { type: "dht22", pin: board === "esp32-cam" ? 2 : 27 };
     case "status_led": return { pin: board === "esp32-cam" ? 33 : 2, active_low: board === "esp32-cam" };
     case "ac": return board === "esp32-cam" ? { type: "ir", tx: 14, rx: 15, ...IR_DEFAULTS } : { type: "relay", pin: 15 };
@@ -202,7 +269,12 @@ export function pinUses(c: RoomConfig): PinUse[] {
     (c.keypad.rows ?? []).forEach((p, i) => add("keypad", `row ${i + 1}`, p, "in_pullup"));
     (c.keypad.cols ?? []).forEach((p, i) => add("keypad", `column ${i + 1}`, p, "out"));
   }
-  if (c.display) { add("display", "SDA", c.display.sda, "io"); add("display", "SCL", c.display.scl, "io"); }
+  if (c.display?.type === "st7789") {
+    const d = c.display;
+    add("display", "SCK", d.sck, "out"); add("display", "MOSI (SDA)", d.mosi, "out"); add("display", "CS", d.cs, "out");
+    add("display", "DC", d.dc, "out"); add("display", "RST", d.rst, "out");
+    if (d.bl !== undefined) add("display", "backlight (BLK)", d.bl, "out");
+  } else if (c.display) { add("display", "SDA", c.display.sda, "io"); add("display", "SCL", c.display.scl, "io"); }
   if (c.leds) { add("leds", "green", c.leds.ok, "out"); add("leds", "red", c.leds.no, "out"); }
   if (c.buzzer) add("buzzer", "buzzer", c.buzzer.pin, "out");
   if (c.presence) {
@@ -228,18 +300,19 @@ export function checkConfig(board: Board, c: RoomConfig): ConfigCheck {
   const errors: string[] = [];
   const warnings: string[] = [];
   const allowed = new Set<number>(BOARDS[board].pins);
+  const esp32 = BOARDS[board].chip === "esp32";
   const seen = new Map<number, string>();
 
   for (const p of pinUses(c)) {
     const name = `${PART_LABEL[p.part]}: ${p.what}`;
     if (!Number.isInteger(p.pin)) { errors.push(`${name} needs a pin number.`); continue; }
     if (!allowed.has(p.pin)) { errors.push(`${name}: GPIO ${p.pin} is not free on the ${BOARDS[board].label}.`); continue; }
-    if (INPUT_ONLY.has(p.pin) && p.role !== "in")
+    if (esp32 && INPUT_ONLY.has(p.pin) && p.role !== "in")
       errors.push(`${name}: GPIO ${p.pin} can only read${p.role === "in_pullup" ? " and has no pull-up" : ""}. Pick another pin.`);
     const other = seen.get(p.pin);
     if (other) errors.push(`GPIO ${p.pin} is used twice: ${other} and ${name}.`);
     else seen.set(p.pin, name);
-    if (STRAPPING[p.pin] && !(p.pin === 12 && p.role === "out") && !(p.pin === 2 && p.role === "out"))
+    if (esp32 && STRAPPING[p.pin] && !(p.pin === 12 && p.role === "out") && !(p.pin === 2 && p.role === "out"))
       warnings.push(`${name}: ${STRAPPING[p.pin]}`);
   }
 
@@ -283,7 +356,14 @@ export function parseConfig(raw: unknown): RoomConfig | null {
       case "keypad": out.keypad = {
         rows: Array.isArray(v.rows) ? v.rows.map(n) : [], cols: Array.isArray(v.cols) ? v.cols.map(n) : [],
       }; break;
-      case "display": out.display = { sda: n(v.sda), scl: n(v.scl) }; break;
+      case "display":
+        if (v.type === "st7789") out.display = {
+          type: "st7789", sck: n(v.sck), mosi: n(v.mosi), cs: n(v.cs), dc: n(v.dc), rst: n(v.rst),
+          ...(v.bl !== undefined ? { bl: n(v.bl) } : {}),
+        };
+        else if (v.type === undefined || v.type === "ssd1306")
+          out.display = { ...(v.type === "ssd1306" ? { type: "ssd1306" as const } : {}), sda: n(v.sda), scl: n(v.scl) };
+        break;
       case "leds": out.leds = { ok: n(v.ok), no: n(v.no) }; break;
       case "buzzer": out.buzzer = { pin: n(v.pin) }; break;
       case "presence": out.presence = { pir: n(v.pir), ...(v.people !== undefined ? { people: n(v.people) } : {}) }; break;

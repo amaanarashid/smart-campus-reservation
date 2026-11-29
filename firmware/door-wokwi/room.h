@@ -15,27 +15,37 @@
 #elif defined(BOARD_DEVKIT)
   #define BOARD_NAME "esp32-devkit"
   #define REAL_BOARD 1
+#elif defined(BOARD_WOKWI_S3)
+  #define BOARD_WOKWI 1
+  #define BOARD_NAME "wokwi-s3"      // Wokwi's ESP32-S3-DevKitC-1, pins as on an N16R8
 #else
   #define BOARD_WOKWI 1
   #define BOARD_NAME "wokwi-door"
 #endif
 
+#define MAX_GPIO 49               // GPIO 0-48 (the ESP32 stops at 39, the S3 at 48)
 bool boardPinFree(int pin);       // board.cpp
 bool boardPinInputOnly(int pin);
 // shown before the room's setup arrives (pairing code); -1 = none
 extern const int BOARD_SDA, BOARD_SCL, BOARD_STATUS_LED;
+// the colour screen a board shows its pairing code on before it has a setup:
+// SCK, MOSI, CS, DC, RST, backlight (-1 = the board has none; it uses the OLED)
+extern const int BOARD_TFT[6];
 extern const bool BOARD_STATUS_ACTIVE_LOW;
 
 // ----------------------------------------------------------------- config --
 // The same keys as src/lib/room-config.ts. -1 = pin not used.
 enum AcType { AC_NONE, AC_RELAY, AC_IR };
+enum ScreenType { SCREEN_OLED, SCREEN_TFT };   // SSD1306 128x64 on I2C, or ST7789 172x320 colour on SPI
 enum PartState { PART_OFF, PART_OK, PART_MISSING, PART_BAD_PINS };
 
 struct RoomConfig {
   int version = 0;
   bool lock = false;     int pinServo = -1, pinDoor = -1;
   bool keypad = false;   uint8_t rows[4], cols[4];
-  bool display = false;  int pinSda = -1, pinScl = -1;
+  bool display = false;  ScreenType screenType = SCREEN_OLED;
+  int pinSda = -1, pinScl = -1;                                          // OLED
+  int pinSck = -1, pinMosi = -1, pinCs = -1, pinDc = -1, pinRst = -1, pinBl = -1;   // TFT (bl: -1 = always lit)
   bool leds = false;     int pinLedOk = -1, pinLedNo = -1;
   bool buzzer = false;   int pinBuzzer = -1;
   bool presence = false; int pinPir = -1, pinPeople = -1;
@@ -58,6 +68,7 @@ void checkPins(RoomConfig &c);                           // marks bad parts PART
 bool loadSavedConfig(RoomConfig &out);
 void saveConfig(JsonVariantConst j, int version);
 bool useBakedConfig(RoomConfig &out);                    // the setup written into the firmware for a room
+void printSetup(const char *source);                     // which parts run, for the serial log
 String bakedConfigJson();                                // pair.cpp
 
 // -------------------------------------------------------------- identity --
@@ -92,12 +103,18 @@ long secsLeft();
 
 // --------------------------------------------------------------- display --
 extern String statusLine1, statusLine2;
-void displayBegin(int sda, int scl);   // display.cpp
+void displayBegin(int sda, int scl);   // display.cpp: the OLED on these pins
+void displayStart(const RoomConfig &c);  // the screen a setup asks for (OLED or TFT)
+bool displayStartedFor(const RoomConfig &c);   // false = restart to move the screen
 bool displayFound();
 void draw();
 void showMessage(const String &l1, const String &l2);
 void drawSetup(const String &line1, const String &line2, const String &big = "");
 extern unsigned long msgUntil;
+extern String msgLine1, msgLine2;
+bool tftBegin(const RoomConfig &c);    // tft.cpp
+void tftDraw();
+void tftDrawSetup(const String &line1, const String &line2, const String &big);
 extern String remoteLine1, remoteLine2;
 extern unsigned long remoteMsgUntil;
 void statusBlink(int pattern);    // for boards without a screen: 1 = Wi-Fi, 2 = waiting for an admin

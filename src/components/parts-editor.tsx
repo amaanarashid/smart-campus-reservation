@@ -2,8 +2,8 @@
 
 import type { ReactNode } from "react";
 import {
-  AC_FANS, AC_MODES, BOARDS, IR_PROTOCOLS, PART_LABEL, checkConfig, defaultPart, kitConfig, kitsFor, pinUses,
-  type Board, type DeviceReport, type Part, type RoomConfig,
+  AC_FANS, AC_MODES, BOARDS, IR_PROTOCOLS, PART_LABEL, SCREEN_LABEL, checkConfig, defaultPart, defaultScreen, isSim, kitConfig, kitsFor,
+  pinUses, screenType, type Board, type DeviceReport, type Part, type RoomConfig, type ScreenType,
 } from "@/lib/room-config";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,7 @@ export const PARTS: Part[] = ["lock", "keypad", "display", "leds", "buzzer", "pr
 const FIELDS: Partial<Record<Part, [string, string][]>> = {
   lock: [["servo", "Servo"], ["door", "Door switch"]],
   keypad: [["rows.0", "R1"], ["rows.1", "R2"], ["rows.2", "R3"], ["rows.3", "R4"], ["cols.0", "C1"], ["cols.1", "C2"], ["cols.2", "C3"], ["cols.3", "C4"]],
-  display: [["sda", "SDA"], ["scl", "SCL"]],
+  display: [["sda", "SDA"], ["scl", "SCL"]],      // the OLED; the TFT's are in TFT_FIELDS
   leds: [["ok", "Green"], ["no", "Red"]],
   buzzer: [["pin", "Pin"]],
   presence: [["pir", "PIR"]],
@@ -24,6 +24,9 @@ const FIELDS: Partial<Record<Part, [string, string][]>> = {
   ring: [["pin", "Data"]],
   status_led: [["pin", "Pin"]],
 };
+
+/** The colour screen's pins, named as printed on the 1.47" module (its SDA is SPI MOSI, SCL is SCK). */
+const TFT_FIELDS: [string, string][] = [["sck", "SCL"], ["mosi", "SDA"], ["cs", "CS"], ["dc", "DC"], ["rst", "RES"], ["bl", "BLK"]];
 
 const STATE_BADGE: Record<string, { text: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
   ok: { text: "working", variant: "default" },
@@ -84,7 +87,14 @@ export default function PartsEditor({ board, value, onChange, fallback, report, 
     );
   };
   const ac = value.ac;
-  const irDefaults = { type: "ir" as const, tx: board === "esp32-cam" ? 14 : 26, rx: board === "esp32-cam" ? 15 : 35, temp: 24, mode: "cool" as const, fan: "auto" as const };
+  const s3 = BOARDS[board].chip === "esp32s3";
+  const irDefaults = {
+    type: "ir" as const, tx: board === "esp32-cam" ? 14 : s3 ? 4 : 26, rx: board === "esp32-cam" ? 15 : s3 ? 5 : 35,
+    temp: 24, mode: "cool" as const, fan: "auto" as const,
+  };
+  const relayPin = board === "esp32-cam" ? 12 : s3 ? 16 : 15;
+  const tftDefault = defaultScreen(board, "st7789");
+  const tftBacklight = (tftDefault.type === "st7789" ? tftDefault.bl : undefined) ?? pins[pins.length - 1];
 
   return (
     <div className="space-y-3">
@@ -110,13 +120,26 @@ export default function PartsEditor({ board, value, onChange, fallback, report, 
                 {PART_LABEL[part]}
                 {badge && <Badge variant={badge.variant} className="h-5 px-1.5 text-[10px]">{badge.text}</Badge>}
               </label>
-              {on && part !== "ac" && (
+              {on && part === "display" && value.display && (
+                <div className="flex w-full flex-wrap items-center gap-2 pl-6">
+                  <select className="h-7 rounded-md border bg-background px-1 text-xs" value={screenType(value.display)} aria-label="Screen type"
+                    onChange={(e) => setPart("display", defaultScreen(board, e.target.value as ScreenType))}>
+                    {(Object.keys(SCREEN_LABEL) as ScreenType[]).map((t) => <option key={t} value={t}>{SCREEN_LABEL[t]}</option>)}
+                  </select>
+                  {value.display.type === "st7789"
+                    ? TFT_FIELDS.map(([path, label]) => path === "bl" && value.display?.type === "st7789" && value.display.bl === undefined
+                      ? <Button key={path} type="button" size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setField("display", "bl", tftBacklight)}>+ backlight pin</Button>
+                      : pinSelect("display", path, label))
+                    : FIELDS.display!.map(([path, label]) => pinSelect("display", path, label))}
+                </div>
+              )}
+              {on && part !== "ac" && part !== "display" && (
                 <div className="flex flex-wrap items-center gap-2">
                   {FIELDS[part]?.map(([path, label]) => pinSelect(part, path, label))}
                   {part === "presence" && (value.presence?.people !== undefined
                     ? pinSelect("presence", "people", "Occupants switch")
-                    : board === "wokwi-door" && (
-                      <Button type="button" size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setField("presence", "people", 2)}>+ occupants switch</Button>
+                    : isSim(board) && (
+                      <Button type="button" size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setField("presence", "people", s3 ? 15 : 2)}>+ occupants switch</Button>
                     ))}
                   {part === "ring" && (
                     <label className="flex items-center gap-1 text-xs text-muted-foreground">LEDs
@@ -135,7 +158,7 @@ export default function PartsEditor({ board, value, onChange, fallback, report, 
               {on && part === "ac" && ac && (
                 <div className="flex w-full flex-wrap items-center gap-2 pl-6">
                   <select className="h-7 rounded-md border bg-background px-1 text-xs" value={ac.type} aria-label="Air-con control"
-                    onChange={(e) => setPart("ac", e.target.value === "relay" ? { type: "relay", pin: board === "esp32-cam" ? 12 : 15 } : irDefaults)}>
+                    onChange={(e) => setPart("ac", e.target.value === "relay" ? { type: "relay", pin: relayPin } : irDefaults)}>
                     <option value="relay">Relay (on / off)</option>
                     <option value="ir">IR, like its remote</option>
                   </select>

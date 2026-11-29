@@ -1,4 +1,4 @@
-# Smart room device (Wokwi, ESP32 DevKit, ESP32-CAM)
+# Smart room device (Wokwi, Wokwi ESP32-S3, ESP32 DevKit, ESP32-CAM)
 
 One firmware for every room. A door kit at a library room checks people in
 with a keypad code, runs the lights and air-con from a motion sensor, and
@@ -10,6 +10,7 @@ the code.
 | Board | Build | What it usually runs |
 |---|---|---|
 | Wokwi simulation | `esp32` (local), `wokwi-web` (the app's download) | the full door kit in `diagram.json` |
+| Wokwi ESP32-S3 | `wokwi-s3` (the app's download) | door kit or room controller with the colour screen and IR air-con |
 | ESP32 DevKit | `board` | the door kit wired like `diagram.json`, or a room controller |
 | ESP32-CAM (AI-Thinker) | `cam` | room controller: motion sensor, lights, IR air-con |
 
@@ -18,7 +19,7 @@ the code.
 **Connect a room** (Admin, then Smart room) asks first and builds second:
 
 1. **Room.** Pick it.
-2. **Board.** Wokwi simulation, ESP32 DevKit or ESP32-CAM.
+2. **Board.** Wokwi simulation, Wokwi ESP32-S3, ESP32 DevKit or ESP32-CAM.
 3. **Parts.** Tick what is wired and pick the pins (sensible defaults, a
    "what goes on which pin" list, and the same checks as Room setup: camera
    pins on the ESP32-CAM, outputs on input-only pins and so on are refused).
@@ -83,7 +84,42 @@ Code layout: `sketch.ino` (setup and loop), `room.h` (shared), `board.cpp`
    and delete `.device-secret` from the copy.
 
 After changing the firmware, `pio run -e wokwi-web` refreshes the download in
-`public/firmware/wokwi/` (commit it and deploy).
+`public/firmware/wokwi/`, and `pio run -e wokwi-s3` the one in
+`public/firmware/wokwi-s3/` (commit them and deploy).
+
+### Wokwi ESP32-S3 with the colour screen
+
+The `wokwi-s3` build runs on Wokwi's ESP32-S3-DevKitC-1, set up like the real
+S3 N16R8 (16 MB flash, 8 MB octal PSRAM), so it offers only the pins that board
+has free: 1, 2, 4-18, 21, 38-42, 47, 48. Flash (26-32), octal PSRAM (33-37),
+USB (19, 20), the serial monitor (43, 44) and the strapping pins (0, 3, 45, 46)
+are left alone. The S3 has no input-only pins.
+
+The screen can be the OLED or a 1.47" ST7789 colour TFT (172 x 320, SPI). Wokwi
+has no ST7789, so the Wokwi builds drive its ILI9341 with the same wires and
+draw in a 172-pixel strip between two grey lines. Each frame is drawn in memory
+(110 KB) and sent in one go, only when something on it changed.
+
+| TFT pin (as printed) | Signal | S3 GPIO (default) |
+|---|---|---|
+| SCL | SPI clock | 12 |
+| SDA | SPI data (MOSI) | 11 |
+| CS | chip select | 10 |
+| DC | data / command | 14 |
+| RES | reset | 13 |
+| BLK | backlight (optional) | 21 |
+| VCC / GND | 3.3 V / ground | |
+
+IR LED on GPIO 4, IR receiver on GPIO 5. In Wokwi the IR LED is a white LED
+(Wokwi has no IR LED its receiver can see) and the receiver gets Wokwi's IR
+remote, so Learn records the remote's signal (RAW) there.
+
+To work on the S3 firmware without going through the app's download, use the
+test bench in `../door-wokwi-s3`: `pio run -e s3-test` here, then open that
+folder in VS Code and start the simulator (its README has the steps).
+
+Not done yet: the real S3 board (`esp32-s3` is already allowed in the
+database). On the real panel, colours or the 34-pixel offset may need a tweak.
 
 ## Real boards
 
@@ -148,7 +184,8 @@ again; after 12 minutes staff get an "Air-con not responding" notification.
 
 Run `supabase/upgrade-auto-release.sql`, `supabase/upgrade-room-access.sql`,
 `supabase/upgrade-room-end.sql`, `supabase/upgrade-room-connect.sql`,
-`supabase/upgrade-room-pairing.sql`, then `supabase/upgrade-room-config.sql`.
+`supabase/upgrade-room-pairing.sql`, then `supabase/upgrade-room-config.sql`
+and `supabase/upgrade-room-s3.sql` (the ESP32-S3 board names).
 
 ### Vercel (Project, then Settings, then Environment Variables)
 

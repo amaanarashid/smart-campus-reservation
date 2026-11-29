@@ -3,6 +3,7 @@
 #   public/firmware/esp32-cam/      (pio run -e cam)     browser install
 #   public/firmware/wokwi/          (pio run -e wokwi-web) the "Simulated door" download;
 #                                   the app writes the room's key into it
+#   public/firmware/wokwi-s3/       (pio run -e wokwi-s3)  the same for the Wokwi ESP32-S3
 #
 # Runs by itself after those builds (see platformio.ini), or by hand:
 #     python publish_web.py board .pio/build/board
@@ -18,9 +19,12 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
-TARGETS = {"board": "esp32-devkit", "cam": "esp32-cam", "wokwi-web": "wokwi"}
+TARGETS = {"board": "esp32-devkit", "cam": "esp32-cam", "wokwi-web": "wokwi", "wokwi-s3": "wokwi-s3"}
 NAMES = {"esp32-devkit": "Smart room device (ESP32 DevKit)", "esp32-cam": "Smart room device (ESP32-CAM)",
-         "wokwi": "Smart room door (Wokwi simulation)"}
+         "wokwi": "Smart room door (Wokwi simulation)", "wokwi-s3": "Smart room device (Wokwi ESP32-S3)"}
+# chip family (for ESP Web Tools) and where its bootloader goes: 0x1000 on the
+# ESP32, 0x0 on the S3
+CHIPS = {"wokwi-s3": ("ESP32-S3", 0x0)}
 HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
 
 
@@ -60,7 +64,8 @@ def publish(env_name, build_dir, project_dir=HERE, boot_app0=None, out_root=None
     os.makedirs(out, exist_ok=True)
     for name, path in src.items():
         shutil.copyfile(path, os.path.join(out, name))
-    parts = [{"path": "bootloader.bin", "offset": 0x1000}, {"path": "partitions.bin", "offset": 0x8000}]
+    chip, boot_at = CHIPS.get(folder, ("ESP32", 0x1000))
+    parts = [{"path": "bootloader.bin", "offset": boot_at}, {"path": "partitions.bin", "offset": 0x8000}]
     if otadata is not None:
         target = os.path.join(out, "boot_app0.bin")
         if boot_app0 and os.path.exists(boot_app0):
@@ -84,7 +89,7 @@ def publish(env_name, build_dir, project_dir=HERE, boot_app0=None, out_root=None
         "version": built.strftime("%Y-%m-%d %H:%M UTC") + " (" + commit + ")",
         "new_install_prompt_erase": True,
         "new_install_improv_wait_time": 0,  # Wi-Fi is set up through the device's own setup network
-        "builds": [{"chipFamily": "ESP32", "parts": parts}],
+        "builds": [{"chipFamily": chip, "parts": parts}],
     }
     with open(os.path.join(out, "manifest.json"), "w") as f:
         json.dump(manifest, f, indent=2)
@@ -107,5 +112,5 @@ if env is not None:
         env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", _after_build)
 elif __name__ == "__main__":
     if len(sys.argv) != 3:
-        sys.exit("usage: python publish_web.py <board|cam|wokwi-web> <build folder>")
+        sys.exit("usage: python publish_web.py <board|cam|wokwi-web|wokwi-s3> <build folder>")
     publish(sys.argv[1], sys.argv[2])

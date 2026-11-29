@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { usualHour, diversify, explainSlot, learningSummary, hourLabel, MIN_PERSONALISED } from "./suggest";
+import { usualHour, diversify, explainSlot, learningSummary, hourLabel, cardNote, MIN_PERSONALISED } from "./suggest";
 import { initBandit, update, PRIOR_THETA } from "./bandit";
 
 // Fixture times carry an explicit +08:00 so the result is the same anywhere.
@@ -182,5 +182,36 @@ describe("hourLabel", () => {
     expect(hourLabel(9)).toBe("9 am");
     expect(hourLabel(12)).toBe("12 pm");
     expect(hourLabel(14)).toBe("2 pm");
+  });
+});
+
+describe("cardNote", () => {
+  const card = (t: string, reasons: string[]) => ({ start: MY(`2026-10-21T${t}:00`), reasons });
+
+  it("says how far each card is from the hour aimed for", () => {
+    const all = [card("14:30", []), card("13:00", []), card("16:00", [])];
+    expect(all.map((c) => cardNote(c, all, 14 * 60, "clash"))).toEqual(["30 min later", "1 h earlier", "2 h later"]);
+    expect(cardNote(card("14:00", []), all, 14 * 60, "offer")).toBe("your usual time");
+    expect(cardNote(card("14:30", []), all, 14 * 60 + 30, "clash")).toBe("same time");
+    expect(cardNote(card("15:30", []), all, 14 * 60, "clash")).toBe("1 h 30 min later");
+  });
+
+  it("drops reasons every card shares, keeps the one that differs", () => {
+    const all = [
+      card("10:00", ["off-peak, likely quieter", "same type of facility"]),
+      card("11:00", ["off-peak, likely quieter", "good fit for your group size"]),
+    ];
+    expect(cardNote(all[0], all, null, "offer")).toBe("same type of facility");
+    expect(cardNote(all[1], all, null, "offer")).toBe("good fit for your group size");
+  });
+
+  it("is empty when nothing sets the card apart", () => {
+    const all = [card("10:00", ["off-peak, likely quieter"]), card("11:00", ["off-peak, likely quieter"])];
+    expect(cardNote(all[0], all, null, "offer")).toBe("");
+  });
+
+  it("does not repeat 'close to your preferred time' next to the exact difference", () => {
+    const all = [card("14:30", ["close to your preferred time", "same type of facility"]), card("17:00", [])];
+    expect(cardNote(all[0], all, 14 * 60, "clash")).toBe("30 min later - same type of facility");
   });
 });

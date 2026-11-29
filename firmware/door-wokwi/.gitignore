@@ -2,4 +2,4 @@
 .pio/
 .vscode/
 # the simulated door's key
-.device-secret
+.device-secret*

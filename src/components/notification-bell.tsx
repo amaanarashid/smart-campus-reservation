@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { useAutoRefresh } from "@/lib/use-auto-refresh";
 import { AppNotification } from "@/lib/types";
-import { Bell, CheckCheck } from "lucide-react";
+import { Bell, CheckCheck, Loader2 } from "lucide-react";
+import { toast } from "sonner";
 
 function timeAgo(iso: string): string {
   const s = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
@@ -26,12 +27,21 @@ const DOT: Record<string, string> = {
   room_overstay: "bg-amber-500",
   room_report: "bg-destructive",
   room_report_update: "bg-green-500",
+  strike: "bg-destructive",
+  strike_cleared: "bg-green-500",
 };
+
+/** "Still coming?" notes get a Not coming button for this long (the note goes out 15-70 min before the start). */
+const RELEASE_BUTTON_MS = 3 * 3_600_000;
 
 export default function NotificationBell() {
   const [items, setItems] = useState<AppNotification[]>([]);
   const [open, setOpen] = useState(false);
   const [uid, setUid] = useState<string | null>(null);
+  /** when the panel was last opened: decides whether a "Not coming" button is still worth showing */
+  const [openedAt, setOpenedAt] = useState(0);
+  const [releasing, setReleasing] = useState<string | null>(null);
+  const [released, setReleased] = useState<Set<string>>(new Set());
   const ref = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async (userId: string) => {
@@ -69,11 +79,26 @@ export default function NotificationBell() {
   async function toggle() {
     const next = !open;
     setOpen(next);
+    if (next) setOpenedAt(Date.now());
     if (next && unread > 0 && uid) {
       // mark all read when opening
       await supabase.from("notifications").update({ read: true }).eq("user_id", uid).eq("read", false);
       setItems((prev) => prev.map((i) => ({ ...i, read: true })));
     }
+  }
+
+  /** "Not coming": give the booking back now (upgrade-strikes.sql). Never counts as a missed booking. */
+  async function notComing(n: AppNotification) {
+    if (!n.entity_id || releasing) return;
+    setReleasing(n.id);
+    const { error } = await supabase.rpc("release_my_booking", { p_reservation: n.entity_id });
+    setReleasing(null);
+    if (error) {
+      toast.error(/release_my_booking/.test(error.message) ? "This needs a database update (upgrade-strikes.sql)." : error.message);
+      return;
+    }
+    setReleased((prev) => new Set(prev).add(n.id));
+    toast.success("Booking released. Thanks for letting others use it.");
   }
 
   return (
@@ -113,6 +138,17 @@ export default function NotificationBell() {
                     <p className="text-sm font-medium">{n.title}</p>
                     {n.body && <p className="text-xs text-muted-foreground">{n.body}</p>}
                     <p className="pt-0.5 text-[11px] text-muted-foreground">{timeAgo(n.created_at)}</p>
+                    {n.type === "noshow_check" && n.entity_id && openedAt - new Date(n.created_at).getTime() < RELEASE_BUTTON_MS && (
+                      released.has(n.id)
+                        ? <p className="pt-1 text-xs font-medium text-muted-foreground">Released</p>
+                        : (
+                          <button onClick={() => notComing(n)} disabled={!!releasing}
+                            className="mt-1.5 inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors hover:bg-muted disabled:opacity-60">
+                            {releasing === n.id && <Loader2 className="h-3 w-3 animate-spin" />}
+                            Not coming - release it
+                          </button>
+                        )
+                    )}
                   </div>
                 </div>
               ))

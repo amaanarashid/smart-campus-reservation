@@ -1,6 +1,6 @@
 import type { ScoredSlot } from "./recommend";
 import { PRIOR_THETA, theta, type BanditState } from "./bandit";
-import { myWholeHour } from "./time";
+import { myTimeKey, myWholeHour } from "./time";
 
 /**
  * Presentation logic for slot suggestions: what to offer before the student
@@ -91,7 +91,7 @@ const LABELS: Record<FactorKey, string> = {
   time: "Time",
   capacity: "Room size",
   offpeak: "Quiet hour",
-  same_facility: "Same room",
+  same_facility: "Best-fit room",
   day: "Same day",
 };
 const KEYS: FactorKey[] = ["time", "capacity", "offpeak", "same_facility", "day"];
@@ -113,7 +113,7 @@ function detailFor(key: FactorKey, v: number, hasPreferredHour: boolean): string
     case "offpeak":
       return v >= 1 ? "usually a quiet hour" : "usually a busy hour";
     case "same_facility":
-      return v >= 1 ? "the room you picked" : "another room of the same type";
+      return v >= 1 ? "the room that best fits your group" : "another room of the same type";
     case "day": {
       const later = Math.round(1 / Math.max(v, 1e-6) - 1);
       return later <= 0 ? "the day you picked" : `${plural(later, "day")} later`;
@@ -173,7 +173,7 @@ const LEANING_TEXT: Record<FactorKey, string> = {
   time: "you tend to keep to the time you asked for",
   capacity: "you tend to pick rooms that fit your group",
   offpeak: "you tend to pick quiet hours",
-  same_facility: "you tend to stay in the room you picked",
+  same_facility: "you tend to take the room that best fits your group",
   day: "you tend to stay on the day you picked",
 };
 
@@ -213,4 +213,44 @@ export function learningSummary(bandit: BanditState | null): LearningSummary {
 /** "2 pm" for the header line. */
 export function hourLabel(h: number): string {
   return `${h % 12 || 12} ${h < 12 ? "am" : "pm"}`;
+}
+
+// ------------------------------------------------------------- card note --
+
+/** "30 min", "1 h", "1 h 30 min" */
+function span(mins: number): string {
+  const h = Math.floor(mins / 60), m = mins % 60;
+  return [h ? `${h} h` : "", m ? `${m} min` : ""].filter(Boolean).join(" ");
+}
+
+/**
+ * The short line under a suggestion card: what makes THIS card different
+ * from the others (usability review O3: every card repeated the same reasons,
+ * so the line did not help anyone choose).
+ *
+ *  - how far it is from the time aimed for ("30 min earlier", "1 h later",
+ *    "your usual time" / "same time"), when there is one: the time asked
+ *    for (clash) or the usual hour (offer), in minutes after midnight;
+ *  - then a reason that not every card shares.
+ *
+ * Empty when nothing sets the card apart; the room and day are on the line above.
+ */
+export function cardNote(
+  slot: Pick<ScoredSlot, "start" | "reasons">,
+  all: Pick<ScoredSlot, "reasons">[],
+  aimMinutes: number | null,
+  mode: "offer" | "clash",
+): string {
+  const parts: string[] = [];
+  if (aimMinutes !== null) {
+    const [h, m] = myTimeKey(slot.start).split(":").map(Number);
+    const diff = h * 60 + m - aimMinutes;
+    parts.push(diff === 0 ? (mode === "offer" ? "your usual time" : "same time")
+      : `${span(Math.abs(diff))} ${diff < 0 ? "earlier" : "later"}`);
+  }
+  const shared = (r: string) => all.length > 1 && all.every((o) => o.reasons.includes(r));
+  // time closeness is already said more precisely above
+  const distinct = slot.reasons.filter((r) => !shared(r) && !(aimMinutes !== null && r === "close to your preferred time"));
+  if (distinct.length) parts.push(distinct[0]);
+  return parts.join(" - ");
 }

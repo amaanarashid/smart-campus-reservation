@@ -87,7 +87,7 @@ export const REASON_MS: Record<string, string> = {
 export const PART_MS = { morning: "pagi", afternoon: "petang", evening: "malam" } as const;
 
 /** Fixed replies that are not built from data. */
-export const FIXED: Record<Lang, Record<"invalid" | "ask" | "signIn" | "slow" | "expired" | "offTopic" | "none" | "noFacilities", string>> = {
+export const FIXED: Record<Lang, Record<"invalid" | "ask" | "signIn" | "slow" | "expired" | "offTopic" | "none" | "noFacilities" | "hello" | "thanks", string>> = {
   en: {
     invalid: "Invalid request.",
     ask: "Ask me about facility availability, rules, or your bookings.",
@@ -97,6 +97,8 @@ export const FIXED: Record<Lang, Record<"invalid" | "ask" | "signIn" | "slow" | 
     offTopic: "I can help with facility availability, booking rules, and your own bookings. For anything else (payments, lost property, complaints), please contact the campus service desk.",
     none: "You have no upcoming bookings.",
     noFacilities: "No facilities are open for booking right now.",
+    hello: "Hi! Ask me what's free (\"Is the futsal court free tomorrow evening?\"), a facility's opening hours and rules, your next booking, or your missed bookings.",
+    thanks: "You're welcome! Anything else?",
   },
   ms: {
     invalid: "Permintaan tidak sah.",
@@ -107,6 +109,8 @@ export const FIXED: Record<Lang, Record<"invalid" | "ask" | "signIn" | "slow" | 
     offTopic: "Saya boleh membantu tentang kekosongan kemudahan, peraturan tempahan dan tempahan anda sendiri. Untuk perkara lain (bayaran, barang hilang, aduan), sila hubungi kaunter perkhidmatan kampus.",
     none: "Anda tiada tempahan akan datang.",
     noFacilities: "Tiada kemudahan yang dibuka untuk tempahan sekarang.",
+    hello: "Hai! Tanya saya apa yang kosong (\"Gelanggang futsal kosong esok malam?\"), waktu buka dan peraturan sesuatu kemudahan, tempahan anda yang seterusnya, atau tempahan yang tidak dihadiri.",
+    thanks: "Sama-sama! Ada apa-apa lagi?",
   },
 };
 

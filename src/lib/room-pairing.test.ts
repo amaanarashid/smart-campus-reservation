@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanCode, deviceMqtt, formatCode, validDeviceKey } from "./room-pairing";
+import { cleanCode, deviceMqtt, formatCode, mqttUrl, validDeviceKey } from "./room-pairing";
 
 describe("pairing code", () => {
   it("keeps only the first six digits", () => {
@@ -36,6 +36,13 @@ describe("broker details for a door", () => {
 
   it("reads host and port from the server's settings", () => {
     expect(deviceMqtt(base)).toEqual({ host: "abc.emqxsl.com", port: 8883, user: "server", pass: "pw" });
+  });
+  it("accepts the broker's bare host name (as EMQX shows it)", () => {
+    expect(deviceMqtt({ ...base, MQTT_URL: "abc.emqxsl.com" })).toMatchObject({ host: "abc.emqxsl.com", port: 8883 });
+    expect(deviceMqtt({ ...base, MQTT_URL: " abc.emqxsl.com:8884 " })).toMatchObject({ host: "abc.emqxsl.com", port: 8884 });
+    expect(mqttUrl("abc.emqxsl.com")).toBe("mqtts://abc.emqxsl.com:8883");
+    expect(mqttUrl("mqtts://abc.emqxsl.com:8883")).toBe("mqtts://abc.emqxsl.com:8883");
+    expect(mqttUrl("")).toBeUndefined();
   });
   it("defaults to the TLS port", () => {
     expect(deviceMqtt({ ...base, MQTT_URL: "mqtts://abc.emqxsl.com" })?.port).toBe(8883);

@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { busyQuery } from "@/lib/busy";
 import { canBook } from "@/lib/access";
+import {
+  LIMIT_AT, LIMITED_ADVANCE_DAYS, LIMITED_MAX_UPCOMING, STRIKE_DAYS, WARN_AT, strikeStatus, type StrikeRow, type StrikeStatus,
+} from "@/lib/strikes";
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import type { BusySlot, Facility, FacilityRule, MemberType, Reservation, RecWeights } from "@/lib/types";
 import {
   fitsIn, freeWindows, Intent, matchFacilities, parseIntent,
-  PART_CENTRE, roomLabels, sanitiseIntent, understoodLocally, windowsFrom, withContext,
+  PART_CENTRE, roomLabels, sanitiseIntent, smallTalk, understoodLocally, windowsFrom, withContext,
 } from "@/lib/chat-logic";
 import { recommendAcross, learnPeakHours, DEFAULT_WEIGHTS } from "@/lib/recommend";
 import { initBandit, isBanditState, rankWithBandit } from "@/lib/bandit";
@@ -127,8 +130,8 @@ async function understand(q: string, history: Msg[], facilities: Facility[], now
   const out = await llm(
     `Extract a campus facility booking question as strict JSON, no prose. The question may be in any language (often English or Bahasa Melayu). Facilities cost nothing to book, so "free" or "available" means not booked (intent availability). Today is ${myDateKey(now)} (Malaysia). A day with no month, like "on 6th", means the next date with that day of the month.
 Known facilities: ${names}.
-Schema: {"intent":"availability"|"rules"|"list"|"mine"|"other","facility":string|null,"date":"YYYY-MM-DD"|null,"part_of_day":"morning"|"afternoon"|"evening"|null,"hour":0-23|null,"duration":minutes|null}
-"mine" means the user asks about their own bookings. Use earlier turns to resolve follow-ups like "what about tomorrow?". Use facility and category names exactly as listed.`,
+Schema: {"intent":"availability"|"rules"|"list"|"mine"|"missed"|"other","facility":string|null,"date":"YYYY-MM-DD"|null,"part_of_day":"morning"|"afternoon"|"evening"|null,"hour":0-23|null,"duration":minutes|null}
+"mine" means the user asks about their own bookings. "missed" means missed bookings, no-shows, strikes, booking limits, or not being able to make a booking. Use earlier turns to resolve follow-ups like "what about tomorrow?". Use facility and category names exactly as listed.`,
     `${convo ? `Earlier:\n${convo}\n\n` : ""}Question: ${q}`,
     EXTRACT_LIMIT_MS
   );
@@ -245,6 +248,24 @@ function words(lang: Lang, now: Date) {
       ? `${d} penuh untuk setiap ${cat}, jadi ini hari-hari berikutnya yang masih ada ruang.`
       : `${d} is full for every ${cat}, so here are the next days with space.`,
     altLead: ms ? "Pilihan terbaik:" : "Best alternatives:",
+    // missed bookings / strikes (upgrade-strikes.sql); the numbers come from lib/strikes.ts
+    strikeRule: ms
+      ? `Tempahan yang tidak dihadiri dikira selama ${STRIKE_DAYS} hari. Selepas ${WARN_AT}, anda diberi amaran. Dengan ${LIMIT_AT}, anda hanya boleh menempah sehingga ${LIMITED_ADVANCE_DAYS} hari lebih awal dan memegang ${LIMITED_MAX_UPCOMING} tempahan pada satu masa, sehingga yang paling lama tamat tempoh. Tiada sesiapa yang disekat sepenuhnya.`
+      : `A missed booking (a no-show) counts for ${STRIKE_DAYS} days. After ${WARN_AT} you get a warning. With ${LIMIT_AT}, you can only book up to ${LIMITED_ADVANCE_DAYS} days ahead and hold ${LIMITED_MAX_UPCOMING} booking at a time, until the oldest one expires. Nobody is banned.`,
+    strikeMine: (st: StrikeStatus) => {
+      const date = (d: Date) => (ms ? fmtDayMs(myDateKey(d)) : fmtDay(myDateKey(d)));
+      if (st.count === 0) return ms ? "Anda tiada tempahan yang tidak dihadiri buat masa ini." : "You have no missed bookings right now.";
+      if (st.limitedUntil) return ms
+        ? `Anda ada ${st.count} tempahan yang tidak dihadiri, jadi had ini terpakai sehingga ${date(st.limitedUntil)}.`
+        : `You have ${st.count} missed bookings, so these limits apply until ${date(st.limitedUntil)}.`;
+      const oldest = st.nextExpiry ? date(st.nextExpiry) : "";
+      return ms
+        ? `Anda ada ${st.count} tempahan yang tidak dihadiri dalam ${STRIKE_DAYS} hari lepas. Yang paling lama tidak dikira lagi pada ${oldest}.`
+        : `You have ${st.count} missed booking${st.count === 1 ? "" : "s"} in the last ${STRIKE_DAYS} days. The oldest stops counting on ${oldest}.`;
+    },
+    releaseTip: ms
+      ? `Jika anda tidak dapat datang, batalkan tempahan, atau tekan "Can't make it" pada tempahan itu di My bookings (boleh sehingga had masa daftar masuk, walaupun sudah terlambat untuk membatalkan). Itu tidak dikira sebagai tempahan yang tidak dihadiri. Jika ia satu kesilapan, minta pasukan kemudahan memadamkannya.`
+      : `If you can't make it, cancel the booking, or tap "Can't make it" on it in My bookings (it works until the check-in deadline, even when it's too late to cancel). That never counts as a missed booking. If a no-show was a mistake, ask the facility team to remove it.`,
   };
 }
 type Words = ReturnType<typeof words>;
@@ -259,9 +280,18 @@ function listFacts(all: Facility[], w: Words): string {
 }
 
 function rulesFacts(matched: Facility[], rules: Record<string, FacilityRule>, w: Words): string {
-  return matched.slice(0, 4).map((f) => {
+  // rooms of one type usually share every rule: say it once for all of them
+  // ("Court 1, Court 2, Court 3 (Badminton): open ...") instead of four times
+  const groups = new Map<string, Facility[]>();
+  for (const f of matched.slice(0, 8)) {
     const r = rules[f.id];
-    return r ? `${w.rules(f.name, f.category_name, r, f.capacity)}${w.access(r)}` : w.noRules(f.name);
+    const key = r ? JSON.stringify([f.category_name, f.capacity, w.rules("", "", r, f.capacity), w.access(r)]) : `none:${f.id}`;
+    groups.set(key, [...(groups.get(key) ?? []), f]);
+  }
+  return [...groups.values()].slice(0, 4).map((fs) => {
+    const f = fs[0], r = rules[f.id];
+    const names = fs.map((x) => x.name).join(", ");
+    return r ? `${w.rules(names, f.category_name, r, f.capacity)}${w.access(r)}` : w.noRules(f.name);
   }).join(" ");
 }
 
@@ -285,6 +315,17 @@ async function mineFacts(db: SupabaseClient, uid: string, all: Facility[], now: 
   };
   if (wantsNext) return w.next(line(rows[0]), rows.length - 1);
   return w.upcoming(rows.map(line).join("; "));
+}
+
+/** The strike rules, the asker's own count, and how to avoid one. Reads only their own bookings. */
+async function missedFacts(db: SupabaseClient, uid: string, now: Date, w: Words): Promise<string> {
+  const { data } = await db
+    .from("reservations").select("*")
+    .eq("user_id", uid).eq("no_show", true)
+    .gte("start_time", new Date(now.getTime() - STRIKE_DAYS * 86_400_000).toISOString());
+  const st = strikeStatus((data ?? []) as StrikeRow[], now);
+  // the student's own count first; blank lines keep it as three short paragraphs in the chat window
+  return `${w.strikeMine(st)}\n\n${w.strikeRule}\n\n${w.releaseTip}`;
 }
 
 async function availabilityFacts(
@@ -420,10 +461,13 @@ async function alternatives(
   if (top.length === 0) return out.rejectedReason ? w.noAlt(out.rejectedReason) : null;
 
   const lead = out.usedLookAhead ? w.altFull(w.day(date), requested.category_name) : w.altLead;
-  const items = top.map((s) =>
-    `${s.facilityName} ${w.day(s.dateKey)} ${w.range(s.start, s.end)}` +
-    (s.reasons.length ? ` (${s.reasons.slice(0, 2).map(w.reason).join(", ")})` : "")
-  );
+  // only reasons that set an option apart; ones every option shares say nothing
+  const shared = (r: string) => top.length > 1 && top.every((o) => o.reasons.includes(r));
+  const items = top.map((s) => {
+    const own = s.reasons.filter((r) => !shared(r));
+    return `${s.facilityName} ${w.day(s.dateKey)} ${w.range(s.start, s.end)}` +
+      (own.length ? ` (${own.slice(0, 2).map(w.reason).join(", ")})` : "");
+  });
   return `${lead} ${items.join("; ")}.`;
 }
 
@@ -475,6 +519,10 @@ export async function POST(req: NextRequest) {
   const uid = userData?.user?.id;
   if (!uid) return NextResponse.json({ reply: fixed.expired }, { status: 401 });
 
+  // "hi", "thanks": a friendly reply, not "I can only help with ..."
+  const chat = smallTalk(q);
+  if (chat) return NextResponse.json({ reply: fixed[chat], lang });
+
   const now = new Date();
   const w = words(lang, now);
   const all = (facs ?? []) as Facility[];
@@ -485,7 +533,9 @@ export async function POST(req: NextRequest) {
   const matched = matchFacilities(it.facility, all);
 
   let facts = "";
-  if (it.intent === "mine") {
+  if (it.intent === "missed") {
+    facts = await missedFacts(db, uid, now, w);
+  } else if (it.intent === "mine") {
     facts = await mineFacts(db, uid, all, now, /\bnext\b|\bseterusnya\b|\bberikutnya\b/i.test(q), w, lang);
   } else if (it.intent === "list" || (it.intent !== "other" && matched.length === 0 && !it.facility)) {
     facts = all.length ? `${w.listIntro} ${listFacts(all, w)}` : fixed.noFacilities;
@@ -495,6 +545,12 @@ export async function POST(req: NextRequest) {
     facts = rulesFacts(matched, rules, w);
   } else if (it.intent === "availability") {
     facts = await availabilityFacts(db, it, matched, all, rules, uid, now, w);
+  }
+
+  // just a facility, no clear question ("futsal court?"): its hours and rules, and what is free that day
+  if (!facts && it.intent === "other" && matched.length > 0) {
+    const day = await availabilityFacts(db, { ...it, intent: "availability" }, matched, all, rules, uid, now, w);
+    facts = `${rulesFacts(matched, rules, w)}\n\n${day}`;
   }
 
   if (!facts) return NextResponse.json({ reply: fixed.offTopic, lang });

@@ -1,0 +1,430 @@
+{
+  "version": 1,
+  "author": "Campus Reserve (S3 test)",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "board-esp32-s3-devkitc-1",
+      "id": "esp",
+      "top": 0,
+      "left": 0,
+      "attrs": {
+        "flashSize": "8"
+      }
+    },
+    {
+      "type": "wokwi-ili9341",
+      "id": "tft",
+      "top": -400,
+      "left": -20,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-membrane-keypad",
+      "id": "keypad",
+      "top": -60,
+      "left": -380,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-servo",
+      "id": "lock",
+      "top": 410,
+      "left": -10,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-slide-switch",
+      "id": "door",
+      "top": 430,
+      "left": 200,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-led",
+      "id": "ledOk",
+      "top": -60,
+      "left": 230,
+      "attrs": {
+        "color": "green",
+        "label": "OPEN"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "rOk",
+      "top": 10,
+      "left": 225,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "ledNo",
+      "top": -60,
+      "left": 270,
+      "attrs": {
+        "color": "red",
+        "label": "DENIED"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "rNo",
+      "top": 50,
+      "left": 265,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-buzzer",
+      "id": "buzzer",
+      "top": -70,
+      "left": 320,
+      "attrs": {
+        "volume": "0.1"
+      }
+    },
+    {
+      "type": "wokwi-pir-motion-sensor",
+      "id": "pir",
+      "top": 310,
+      "left": -330,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-slide-switch",
+      "id": "people",
+      "top": 100,
+      "left": 320,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-led",
+      "id": "lights",
+      "top": 100,
+      "left": 230,
+      "attrs": {
+        "color": "yellow",
+        "label": "LIGHTS"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "rL",
+      "top": 170,
+      "left": 225,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "ac",
+      "top": 100,
+      "left": 270,
+      "attrs": {
+        "color": "white",
+        "label": "IR LED"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "rA",
+      "top": 210,
+      "left": 265,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-ir-receiver",
+      "id": "irrx",
+      "top": 250,
+      "left": 330,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-ir-remote",
+      "id": "remote",
+      "top": 220,
+      "left": 420,
+      "attrs": {}
+    }
+  ],
+  "connections": [
+    [
+      "esp:TX",
+      "$serialMonitor:RX",
+      "",
+      []
+    ],
+    [
+      "esp:RX",
+      "$serialMonitor:TX",
+      "",
+      []
+    ],
+    [
+      "tft:VCC",
+      "esp:3V3.1",
+      "red",
+      []
+    ],
+    [
+      "tft:GND",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "tft:SCK",
+      "esp:12",
+      "purple",
+      []
+    ],
+    [
+      "tft:MOSI",
+      "esp:11",
+      "blue",
+      []
+    ],
+    [
+      "tft:CS",
+      "esp:10",
+      "orange",
+      []
+    ],
+    [
+      "tft:D/C",
+      "esp:14",
+      "green",
+      []
+    ],
+    [
+      "tft:RST",
+      "esp:13",
+      "gray",
+      []
+    ],
+    [
+      "tft:LED",
+      "esp:21",
+      "gold",
+      []
+    ],
+    [
+      "keypad:R1",
+      "esp:1",
+      "gold",
+      []
+    ],
+    [
+      "keypad:R2",
+      "esp:2",
+      "gold",
+      []
+    ],
+    [
+      "keypad:R3",
+      "esp:42",
+      "gold",
+      []
+    ],
+    [
+      "keypad:R4",
+      "esp:41",
+      "gold",
+      []
+    ],
+    [
+      "keypad:C1",
+      "esp:40",
+      "orange",
+      []
+    ],
+    [
+      "keypad:C2",
+      "esp:39",
+      "orange",
+      []
+    ],
+    [
+      "keypad:C3",
+      "esp:38",
+      "orange",
+      []
+    ],
+    [
+      "keypad:C4",
+      "esp:47",
+      "orange",
+      []
+    ],
+    [
+      "lock:GND",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "lock:V+",
+      "esp:5V",
+      "red",
+      []
+    ],
+    [
+      "lock:PWM",
+      "esp:16",
+      "green",
+      []
+    ],
+    [
+      "door:2",
+      "esp:17",
+      "cyan",
+      []
+    ],
+    [
+      "door:1",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "esp:18",
+      "rOk:1",
+      "green",
+      []
+    ],
+    [
+      "rOk:2",
+      "ledOk:A",
+      "green",
+      []
+    ],
+    [
+      "ledOk:C",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "esp:8",
+      "rNo:1",
+      "red",
+      []
+    ],
+    [
+      "rNo:2",
+      "ledNo:A",
+      "red",
+      []
+    ],
+    [
+      "ledNo:C",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "buzzer:2",
+      "esp:9",
+      "magenta",
+      []
+    ],
+    [
+      "buzzer:1",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "pir:VCC",
+      "esp:3V3.1",
+      "red",
+      []
+    ],
+    [
+      "pir:GND",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "pir:OUT",
+      "esp:7",
+      "violet",
+      []
+    ],
+    [
+      "people:2",
+      "esp:15",
+      "cyan",
+      []
+    ],
+    [
+      "people:1",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "esp:6",
+      "rL:1",
+      "yellow",
+      []
+    ],
+    [
+      "rL:2",
+      "lights:A",
+      "yellow",
+      []
+    ],
+    [
+      "lights:C",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "esp:4",
+      "rA:1",
+      "gray",
+      []
+    ],
+    [
+      "rA:2",
+      "ac:A",
+      "gray",
+      []
+    ],
+    [
+      "ac:C",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "irrx:VCC",
+      "esp:3V3.1",
+      "red",
+      []
+    ],
+    [
+      "irrx:GND",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "irrx:DAT",
+      "esp:5",
+      "green",
+      []
+    ]
+  ],
+  "dependencies": {}
+}

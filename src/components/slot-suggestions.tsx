@@ -3,12 +3,13 @@
 import { useState, type CSSProperties } from "react";
 import type { ScoredSlot } from "@/lib/recommend";
 import type { BanditState } from "@/lib/bandit";
-import { explainSlot, hourLabel, learningSummary } from "@/lib/suggest";
+import { cardNote, explainSlot, hourLabel, learningSummary } from "@/lib/suggest";
 import { fmtRelativeDay, fmtTime } from "@/lib/time";
 import { Badge } from "@/components/ui/badge";
 import { Check, ChevronDown, Clock, Sparkles } from "lucide-react";
 
 const stagger = (i: number) => ({ "--i": i }) as CSSProperties;
+const capitalise = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 const slotKey = (s: ScoredSlot) => `${s.facilityId}-${s.start.getTime()}`;
 
 /**
@@ -18,13 +19,16 @@ const slotKey = (s: ScoredSlot) => `${s.facilityId}-${s.start.getTime()}`;
  *           asked for anything. Tapping a card fills the form with that slot.
  *   clash - the time they asked for is taken. Tapping a card books it.
  *
+ * timesOnly - the room is picked for the student when they book, so cards
+ *             show the time and day only, and `selectedKey` is the start in ms.
+ *
  * "Why?" opens the five factors behind a card and how much the student's own
  * model weighs each. No percentage is shown anywhere: the ranking score is a
  * confidence bound, not a chance of anything.
  */
 export default function SlotSuggestions({
   mode, slots, loading = false, requestedFacilityId, requestedDate, bandit, preferredHour,
-  selectedKey, bookingKey, onPick,
+  selectedKey, bookingKey, onPick, timesOnly = false, askedTime,
 }: {
   mode: "offer" | "clash";
   slots: ScoredSlot[];
@@ -40,11 +44,19 @@ export default function SlotSuggestions({
   /** Key of the slot being booked right now; locks every card. */
   bookingKey: string | null;
   onPick: (slot: ScoredSlot, rank: number) => void;
+  /** Hide room names; the room is assigned at booking time. */
+  timesOnly?: boolean;
+  /** Clash mode: the start the student asked for, "HH:MM" (Malaysia), so cards can say "30 min later". */
+  askedTime?: string;
 }) {
   const [whyKey, setWhyKey] = useState<string | null>(null);
   const learning = learningSummary(bandit);
   const clash = mode === "clash";
   const why = slots.find((s) => slotKey(s) === whyKey) ?? null;
+  // what the card notes measure against: the time asked for, else the usual hour
+  const aimMinutes = askedTime && /^\d{2}:\d{2}$/.test(askedTime)
+    ? Number(askedTime.slice(0, 2)) * 60 + Number(askedTime.slice(3))
+    : preferredHour !== null ? preferredHour * 60 : null;
 
   if (!loading && slots.length === 0) return null;
 
@@ -80,10 +92,11 @@ export default function SlotSuggestions({
           {slots.map((s, i) => {
             const key = slotKey(s);
             const isBooking = bookingKey === key;
-            const selected = !clash && selectedKey === key;
-            const otherRoom = s.facilityId !== requestedFacilityId;
+            const selected = !clash && selectedKey === (timesOnly ? `${s.start.getTime()}` : key);
+            const otherRoom = !timesOnly && s.facilityId !== requestedFacilityId;
             const otherDay = s.dateKey !== requestedDate;
             const open = whyKey === key;
+            const note = cardNote(s, slots, aimMinutes, mode);
             return (
               <li key={key} style={stagger(i)}
                 className={`animate-reveal stagger flex flex-col rounded-lg border bg-card transition-all
@@ -111,12 +124,11 @@ export default function SlotSuggestions({
                     {fmtTime(s.start)} - {fmtTime(s.end)}
                   </span>
                   <span className={`block pt-1 text-xs ${otherRoom || otherDay ? "font-medium text-primary" : "text-muted-foreground"}`}>
-                    {s.facilityName} - {fmtRelativeDay(s.dateKey)}
+                    {timesOnly ? capitalise(fmtRelativeDay(s.dateKey)) : `${s.facilityName} - ${fmtRelativeDay(s.dateKey)}`}
                   </span>
-                  {s.reasons.length > 0 && (
-                    <span className="block pt-1 text-xs leading-snug text-muted-foreground">
-                      {s.reasons.slice(0, 2).join(" - ")}
-                    </span>
+                  {/* what sets this card apart, not reasons every card shares (usability review O3) */}
+                  {note && (
+                    <span className="block pt-1 text-xs leading-snug text-muted-foreground">{note}</span>
                   )}
                 </button>
                 <div className="flex items-center justify-between gap-2 border-t px-3 py-1.5">
@@ -137,9 +149,9 @@ export default function SlotSuggestions({
 
       {why && (
         <div className="animate-field-in space-y-3 rounded-lg border bg-card p-3" role="region"
-          aria-label={`Why ${fmtTime(why.start)} in ${why.facilityName} is suggested`}>
+          aria-label={`Why ${fmtTime(why.start)}${timesOnly ? "" : ` in ${why.facilityName}`} is suggested`}>
           <p className="text-sm font-medium">
-            Why {fmtTime(why.start)} in {why.facilityName}?
+            Why {fmtTime(why.start)}{timesOnly ? "" : ` in ${why.facilityName}`}?
           </p>
           <ul className="space-y-2">
             {explainSlot(why, bandit, { hasPreferredHour: preferredHour !== null }).map((f, i) => (

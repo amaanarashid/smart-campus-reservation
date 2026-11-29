@@ -4,7 +4,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import {
-  BOARDS, checkConfig, defaultConfig, isBoard, parseConfig, partProblems, type Board, type DeviceReport, type RoomConfig,
+  BOARDS, checkConfig, defaultConfig, isBoard, isSim, parseConfig, partProblems, type Board, type DeviceReport, type RoomConfig,
 } from "@/lib/room-config";
 import PartsEditor from "@/components/parts-editor";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -109,7 +109,7 @@ export default function RoomSetup({ device, onSaved }: { device: SetupDevice; on
         )}
 
         <PartsEditor board={board} value={draft} onChange={setDraft} fallback={saved}
-          report={dirty ? null : report} acExtra={learnButtons} showWiring={board !== "wokwi-door"} />
+          report={dirty ? null : report} acExtra={learnButtons} showWiring={!isSim(board)} />
 
         <div className="flex flex-wrap items-center justify-end gap-2">
           {dirty && <span className="mr-auto text-xs text-muted-foreground">Not saved yet. Saving restarts the device.</span>}

@@ -6,8 +6,9 @@ import { myHour, myWeekday } from "./time";
  *
  * Used only to help, never to punish: one extra "Still coming?" reminder for
  * high-risk bookings, a risk badge (with reasons) for the room's managers, and
- * the objective 5 evaluation. Nobody is blocked, penalised or auto-cancelled,
- * and nothing is overbooked - the no-overlap constraint stays the guarantee.
+ * the objective 5 evaluation. The model never blocks, penalises or auto-cancels
+ * anyone, and nothing is overbooked - the no-overlap constraint stays the
+ * guarantee. Strikes (upgrade-strikes.sql) come only from RECORDED no-shows.
  *
  * Model: logistic regression with L2, standardised features, plain batch
  * gradient descent from zero (deterministic). With little data (fewer than

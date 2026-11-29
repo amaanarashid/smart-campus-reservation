@@ -17,7 +17,7 @@ The audit opens 22 screens across the three roles, including dialogs and wizards
 
 **First run:** violations on 29 of the 45 checks that existed at the time (15 screens × 3 variants). Later screens and the redesigned booking page added five more problems.
 
-**Final run:** 66 checks, 0 violations.
+**Final run (re-run 28 Nov 2026, after the strike, chatbot and room-overview changes):** 66 checks, 0 violations. The re-run first found the three problems A12-A14 below; all are fixed.
 
 | # | Problem found | Rule | Where | Fix |
 |---|---|---|---|---|
@@ -32,6 +32,9 @@ The audit opens 22 screens across the three roles, including dialogs and wizards
 | A9 | Scrolling schedule not reachable by keyboard | scrollable-region-focusable | Manager "Today & upcoming" | Made focusable and named as a region |
 | A10 | Picture-only "New location" button had no name | button-name | New facility wizard | Named; location cards also announce selected / not selected |
 | A11 | Booking length on the crimson time badge was faded to 3.9:1 | color-contrast | Manager "Today & upcoming" | Removed the 80 % opacity |
+| A12 | Live readings of an offline room were faded to 50 % (3.3:1) | color-contrast | Manager room cards; room page live tile | Offline readings are grey and dashed at full opacity instead of faded |
+| A13 | Room cards' spoken name was only "Open Court 1" while the card shows much more; smart-room tiles' name ("Lights: On. Show controls") left out their visible status line | label-content-name-mismatch | Manager room cards; admin and manager room page tiles | The room name is now the card's button (the whole card still opens on click); tiles take their name from what they show, plus a hidden "show controls" hint |
+| A14 | Finished bookings in the room's day list were faded to 60 %, taking the status badge to 3.3:1 | color-contrast | Room page "Today" list | Finished and cancelled rows use muted colours and a dashed border instead of opacity; the same for past bookings on the day bar |
 
 Automated tools catch about a third to a half of accessibility problems. They can't judge whether a label makes sense or whether the keyboard order is logical, so 0 violations means no rule failures were found, not that the site is fully accessible.
 
@@ -44,20 +47,19 @@ Each screen was reviewed against Nielsen's 10 usability heuristics. Severity use
 | # | Problem | Heuristic | Severity | Fix |
 |---|---|---|---|---|
 | H1 | One click on Cancel cancelled the booking at once, with no confirmation and no undo. An undo isn't possible because someone else may book the slot straight away. | 3 User control, 5 Error prevention | 3 | Two-step cancel: "Cancel this booking? Yes, cancel / Keep it" |
-| H2 | Cancel was still offered after the notice period had passed; clicking it only then showed an error | 5 Error prevention, 1 Visibility | 2 | After the deadline the button is replaced by "Too late to cancel (24 h notice)" |
+| H2 | Cancel was still offered after the notice period had passed; clicking it only then showed an error | 5 Error prevention, 1 Visibility | 2 | After the deadline Cancel is replaced by "Can't make it", which gives the room back until the check-in deadline and never counts as a missed booking (Nov 2026; first fix was a "Too late to cancel" label) |
 | H3 | On a phone the four stats cards of the manager and admin pages filled more than one screen and pushed the approval queue out of sight | 8 Minimalist design | 2 | 2 × 2 grid on phones, icons hidden below 640 px |
 | H4 | On a phone the "That time is taken" toast covered the suggestion cards it was announcing | 1 Visibility of system status | 2 | Toasts now appear at the top centre |
 | H5 | Equipment quantities saved only when Enter was pressed, with no hint | 1 Visibility of system status | 2 | Also saves when you leave the box; a tooltip says so |
 | H6 | The admin section bar and the wizard's location cards didn't tell assistive tech which item was selected | 4 Consistency and standards | 1 | `aria-current` and `aria-pressed` |
+| O1 | A manager could reject a request with one click and give no reason | 3 User control, 9 Help users recover | 2 | Rejecting (and staff cancelling) now asks for a reason, and the student sees it in the notification and on the booking |
+| O2 | "Free now" used the crimson badge on manager room cards, while green means free elsewhere | 4 Consistency | 1 | One green "free" style (`--available` / `--available-text` tokens) on every "Free now" badge and dot |
+| O3 | Suggestion cards repeated the same reason text, so the reasons didn't help choose between them | 2 Match with the real world | 1 | Each card now says what sets it apart: "30 min later", "1 h earlier", or a reason the other cards don't have (`cardNote()` in `lib/suggest.ts`) |
+| O4 | Toasts stayed light in dark mode | 4 Consistency | 1 | Toasts follow the app theme (`components/app-toaster.tsx`) |
 
 ### Problems left open
 
-| # | Problem | Heuristic | Severity | Suggested fix |
-|---|---|---|---|---|
-| O1 | A manager can reject a request with one click and gives no reason | 3 User control, 9 Help users recover | 2 | Ask for an optional reason and send it with the notification |
-| O2 | "Free now" uses the crimson badge on manager room cards, while green means free elsewhere | 4 Consistency | 1 | Use the green status style everywhere |
-| O3 | Suggestion cards often repeat the same reason text, so the reasons don't help choose between them | 2 Match with the real world | 1 | Show only what differs, e.g. "30 min earlier" or "Court 4, same type" |
-| O4 | Toasts stay light in dark mode | 4 Consistency | 1 | Pass the app theme to the toast component |
+None. O1 to O4 from the first review were fixed in Nov 2026 (table above), and the axe audit and KLM times were re-run after them (28 Nov 2026).
 
 No severity-4 problems were found.
 

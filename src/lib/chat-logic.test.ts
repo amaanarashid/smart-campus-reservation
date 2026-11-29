@@ -322,3 +322,63 @@ describe("chatbot - Bahasa Melayu questions", () => {
     expect(parseDuration("setengah jam")).toBe(30);
   });
 });
+
+describe("chatbot - missed bookings and strikes", () => {
+  const NOW = myAt("2026-10-21", "09:00");
+  const kind = (q: string) => parseIntent(q, FAC, NOW).intent;
+
+  it("English questions about no-shows, strikes and not coming", () => {
+    for (const q of [
+      "What happens if I miss my booking?",
+      "how many strikes do I have",
+      "what is a no-show?",
+      "I can't make it to my booking at 3pm",
+      "why can't I book next week?",
+      "I won't make it today, what do I do?",
+      "am i limited?",
+      "I didn't show up yesterday, am I banned?",
+    ]) expect(kind(q), q).toBe("missed");
+  });
+
+  it("Bahasa Melayu questions about the same", () => {
+    for (const q of [
+      "apa jadi kalau saya tak datang?",
+      "saya tidak dapat datang ke tempahan saya",
+      "kenapa saya tak boleh tempah minggu depan?",
+      "adakah ada denda jika tidak hadir?",
+    ]) expect(kind(q), q).toBe("missed");
+  });
+
+  it("ordinary questions are not caught", () => {
+    expect(kind("Is badminton court 2 free tomorrow?")).toBe("availability");
+    expect(kind("what is the cancellation policy for futsal?")).toBe("rules");
+    expect(kind("when is my next booking?")).toBe("mine");
+    expect(kind("Can I book futsal court at 3pm today?")).toBe("availability");
+  });
+
+  it("needs no AI, and the AI may return it", () => {
+    expect(understoodLocally(parseIntent("how many strikes do I have", FAC, NOW))).toBe(true);
+    expect(sanitiseIntent({ intent: "missed" }).intent).toBe("missed");
+  });
+});
+
+describe("chatbot - small talk and simple wording", () => {
+  const NOW = myAt("2026-10-21", "09:00");
+  it("greetings and thanks get a friendly reply, real questions do not", async () => {
+    const { smallTalk } = await import("./chat-logic");
+    for (const q of ["hi", "Hello!", "hey there", "salam", "Selamat pagi", "good morning", "help"]) expect(smallTalk(q), q).toBe("hello");
+    for (const q of ["thanks", "Thank you!", "ok thanks", "terima kasih", "tq"]) expect(smallTalk(q), q).toBe("thanks");
+    for (const q of ["hi is court 1 free?", "thanks, and tomorrow?", "futsal court timing"]) expect(smallTalk(q), q).toBeNull();
+  });
+
+  it("'timing' and 'opening hours' ask for the operating hours", () => {
+    expect(parseIntent("futsal court timing", FAC, NOW).intent).toBe("rules");
+    expect(parseIntent("futsal court timing", FAC, NOW).facility).not.toBeNull();
+    expect(parseIntent("what are the opening hours of the discussion room", FAC, NOW).intent).toBe("rules");
+    expect(parseIntent("waktu buka gelanggang futsal", FAC, NOW).intent).toBe("rules");
+  });
+
+  it("a booking length in hours is not an opening-hours question", () => {
+    expect(parseIntent("can I book futsal for 2 hours tomorrow", FAC, NOW).intent).toBe("availability");
+  });
+});

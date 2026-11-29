@@ -6,6 +6,7 @@ import dynamic from "next/dynamic";
 import { supabase } from "@/lib/supabase";
 import { Facility, FacilityCategory, FacilityRule, Profile, Equipment, Reservation, ActivityLog, typeLabel, type MemberType } from "@/lib/types";
 import { MEMBER_LABEL, MEMBER_TYPES } from "@/lib/access";
+import { STRIKE_DAYS, shortDate, strikeStatus, type StrikeRow, type StrikeStatus } from "@/lib/strikes";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -15,7 +16,8 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
+import AppToaster from "@/components/app-toaster";
 import AppShell from "@/components/app-shell";
 import { ensureProfile } from "@/lib/profile";
 import { useAutoRefresh } from "@/lib/use-auto-refresh";
@@ -84,6 +86,10 @@ export default function AdminDashboard() {
   const [tab, setTab] = useState<"overview" | "analytics" | "rooms" | "facilities" | "users" | "approvals" | "feedback" | "equipment" | "records">("overview");
   const [allUsers, setAllUsers] = useState<Profile[]>([]);
   const [userSearch, setUserSearch] = useState("");
+  /** missed bookings per user in the strike window (upgrade-strikes.sql) */
+  const [strikesBy, setStrikesBy] = useState<Record<string, StrikeStatus>>({});
+  /** late "Can't make it" releases per user in the same window: never punished, only watched */
+  const [lateBy, setLateBy] = useState<Record<string, number>>({});
   const [roleFilter, setRoleFilter] = useState<"all" | keyof typeof ROLE_META>("all");
   const [todayRes, setTodayRes] = useState<Reservation[]>([]); // approved + pending, today (MYT)
   const [acting, setActing] = useState<string | null>(null);
@@ -130,14 +136,24 @@ export default function AdminDashboard() {
 
   // everything: setup data (rooms, rules, people, equipment) + the live parts
   const load = useCallback(async () => {
-    const [{ data: f }, { data: r }, { data: us }, { data: fm }, { data: eq }, { data: cats }] = await Promise.all([
+    const strikeSince = new Date(Date.now() - STRIKE_DAYS * 86_400_000).toISOString();
+    const [{ data: f }, { data: r }, { data: us }, { data: fm }, { data: eq }, { data: cats }, { data: ns }, { data: lr }] = await Promise.all([
       supabase.from("facilities_full").select("*").order("venue").order("name"),
       supabase.from("effective_facility_rules").select("*"),
       supabase.from("profiles").select("*").order("full_name"),
       supabase.from("facility_managers").select("*"),
       supabase.from("equipment").select("*").order("facility_type").order("name"),
       supabase.from("facility_categories").select("*").order("name"),
+      supabase.from("reservations").select("*").eq("no_show", true).gte("start_time", strikeSince),
+      supabase.from("reservations").select("user_id").eq("cancel_reason", "released").gte("start_time", strikeSince),
     ]);
+    const late: Record<string, number> = {};
+    ((lr as { user_id: string }[] | null) ?? []).forEach((x) => { late[x.user_id] = (late[x.user_id] ?? 0) + 1; });
+    setLateBy(late);
+    const byUser: Record<string, StrikeRow[]> = {};
+    ((ns as (StrikeRow & { user_id: string })[] | null) ?? []).forEach((x) => { (byUser[x.user_id] ??= []).push(x); });
+    const nowD = new Date();
+    setStrikesBy(Object.fromEntries(Object.entries(byUser).map(([k, v]) => [k, strikeStatus(v, nowD)])));
     setCategories((cats as FacilityCategory[]) ?? []);
     const facs = (f as Facility[]) ?? [];
     setFacilities(facs);
@@ -177,6 +193,19 @@ export default function AdminDashboard() {
     const { error } = await supabase.from("profiles").update({ role }).eq("id", u.id);
     if (error) { toast.error(error.message); return; }
     toast.success(`${u.full_name} is now ${role.replace("_", " ")}`);
+    await load();
+  }
+
+  async function clearStrikes(u: Profile) {
+    const ok = await confirm({
+      title: `Remove ${u.full_name}'s missed bookings?`,
+      body: "They stop counting, so any booking limits are lifted now. The no-shows stay in the records and statistics. The student is told.",
+      action: "Remove all",
+    });
+    if (!ok) return;
+    const { data, error } = await supabase.rpc("clear_user_strikes", { p_user: u.id });
+    if (error) { toast.error(/clear_user_strikes/.test(error.message) ? "Run upgrade-strikes.sql in Supabase first." : error.message); return; }
+    toast.success(`Removed ${data ?? 0} missed booking${data === 1 ? "" : "s"} for ${u.full_name}`);
     await load();
   }
 
@@ -314,8 +343,7 @@ export default function AdminDashboard() {
       role="admin"
       userName={profile?.full_name}
     >
-      {/* top-center: on phones a bottom toast covered the suggestion cards it was announcing */}
-      <Toaster richColors position="top-center" />
+      <AppToaster />
       {confirmDialog}
       {loading ? (
         <AdminSkeleton />
@@ -554,7 +582,8 @@ export default function AdminDashboard() {
                         <button onClick={openRoom} className="relative h-32 bg-muted/40 text-left">
                           <span className="sr-only">Open {f.name}: </span>
                           <div className={off ? "h-full grayscale" : "h-full"}><FacilityIso type={f.type} busy={busy} /></div>
-                          <span className="absolute left-2 top-2 rounded-full bg-card/90 px-2 py-0.5 text-[11px] font-medium shadow">
+                          <span className="absolute left-2 top-2 flex items-center gap-1 rounded-full bg-card/90 px-2 py-0.5 text-[11px] font-medium shadow">
+                            <span className={`h-1.5 w-1.5 rounded-full ${off ? "bg-muted-foreground/50" : busy ? "bg-primary" : "bg-available"}`} />
                             {off ? f.status : busy ? "In use" : "Free now"}
                           </span>
                           <span className="absolute right-2 top-2 flex items-center gap-1 rounded-full bg-card/90 px-2 py-0.5 text-[11px] font-medium shadow">
@@ -637,6 +666,7 @@ export default function AdminDashboard() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>Name</TableHead><TableHead>Email</TableHead><TableHead>Member type</TableHead><TableHead>Role</TableHead>
+                    <TableHead title={`No-shows in the last ${STRIKE_DAYS} days that still count`}>Missed ({STRIKE_DAYS} d)</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -679,10 +709,33 @@ export default function AdminDashboard() {
                             </SelectContent>
                           </Select>
                         </TableCell>
+                        <TableCell data-label={`Missed (${STRIKE_DAYS} d)`}>
+                          {(() => {
+                            const st = strikesBy[u.id];
+                            const late = lateBy[u.id] ?? 0;
+                            const lateNote = late > 0 && (
+                              <span className="text-xs text-muted-foreground" title={`Released with "Can't make it" after the cancellation deadline. Never counted as a missed booking.`}>
+                                {late} late release{late === 1 ? "" : "s"}
+                              </span>
+                            );
+                            if (!st || st.count === 0) return lateNote || <span className="text-xs text-muted-foreground">-</span>;
+                            return (
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                <Badge variant={st.level === "none" ? "outline" : st.level === "warn" ? "secondary" : "destructive"}>
+                                  {st.count}{st.limitedUntil ? ` - limited to ${shortDate(st.limitedUntil)}` : ""}
+                                </Badge>
+                                <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground" onClick={() => clearStrikes(u)}>
+                                  Clear
+                                </Button>
+                                {lateNote}
+                              </span>
+                            );
+                          })()}
+                        </TableCell>
                       </TableRow>
                     ))}
                   {shownUsers.length === 0 && (
-                    <TableRow><TableCell colSpan={4} className="py-8 text-center text-muted-foreground">
+                    <TableRow><TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
                       {allUsers.length === 0 ? "No users yet" : "Nobody matches this filter"}
                     </TableCell></TableRow>
                   )}

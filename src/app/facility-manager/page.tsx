@@ -20,7 +20,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
+import AppToaster from "@/components/app-toaster";
 import AppShell from "@/components/app-shell";
 import FacilityIso from "@/components/facility-iso";
 import RoomReports from "@/components/room-reports";
@@ -31,6 +32,16 @@ import { ensureProfile } from "@/lib/profile";
 import { useAutoRefresh } from "@/lib/use-auto-refresh";
 import { ReasonDialog, StaffBookingDialog } from "@/components/staff-booking";
 import { CANCEL_REASONS, REJECT_REASONS, UPGRADE_HINT, needsStaffUpgrade } from "@/lib/staff-booking";
+import { FLAG_TEXT, GLANCE_PAIRS, roomGlance } from "@/lib/room-glance";
+import { capabilities, parseConfig } from "@/lib/room-config";
+import type { TwinEvent } from "@/lib/twin-state";
+import {
+  AttendanceTile, CountTile, DayTile, DayTimeline, EnergyTile, LiveTile, LogTile, PAST_STRIPES,
+  RequestTile, StatusTile,
+} from "@/components/room-overview";
+import { clampDay, stripDays } from "@/lib/room-overview";
+import { addDays } from "@/lib/time";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 
 // smart-room section (charts, remote control) in its own bundle
 // one room's live view (three.js twin, remote control) in its own bundle
@@ -40,6 +51,7 @@ const FacilityDetail = dynamic(() => import("@/components/facility-detail"), {
 import {
   ArrowLeft, Ban, Boxes, CalendarDays, CalendarPlus, Check, CheckCircle2, Inbox, Loader2, MapPin, Radio,
   PackageSearch, UserX, Users2, X, TriangleAlert,
+  Lightbulb, PersonStanding, Snowflake, WifiOff, Zap,
 } from "lucide-react";
 
 interface Row extends Reservation {
@@ -47,8 +59,12 @@ interface Row extends Reservation {
 }
 
 type View = "requests" | "schedule" | "rooms" | "lost" | "equipment";
-type RoomView = "requests" | "schedule" | "live" | "problems" | "lost";
+/** What the side panel of an open room shows. */
+type Panel = "requests" | "agenda" | "problems" | "lost";
 type OpenIssue = { facility_id: string; category: ReportCategory; urgency: ReportUrgency };
+/** What a room's smart device last reported, for the strip on its card. */
+type LiveRoom = { lastSeenAt: string | null; config: unknown; events: TwinEvent[] };
+type DeviceLite = { facility_id: string; last_seen_at: string | null; config?: unknown };
 
 const stagger = (i: number) => ({ "--i": i }) as CSSProperties;
 const initials = (name?: string | null) =>
@@ -79,37 +95,22 @@ function Empty({ icon, title, text }: { icon: ReactNode; title: string; text: st
   );
 }
 
-/** Today's opening hours as a bar, with approved and pending bookings as blocks and a "now" line. */
-function DayTimeline({ rule, bookings, now }: { rule?: FacilityRule; bookings: Row[]; now: number }) {
-  const today = myDateKey(new Date(now || 0));
-  const open = myAt(today, rule?.open_time.slice(0, 5) ?? "08:00").getTime();
-  const close = myAt(today, rule?.close_time.slice(0, 5) ?? "22:00").getTime();
-  const span = Math.max(close - open, 1);
-  const pct = (t: number) => Math.min(100, Math.max(0, ((t - open) / span) * 100));
-  const nowPct = now >= open && now <= close ? pct(now) : null;
+/**
+ * A small read-only copy of a room-page tile, for the room cards. `stale` =
+ * the device is offline, so this is only the last reading: shown muted and
+ * dashed, never faded with opacity (that dropped the text below AA contrast).
+ */
+function MiniTile({ on, Icon, text, stale = false }: { on: boolean; Icon: typeof Lightbulb; text: string; stale?: boolean }) {
+  const lit = on && !stale;
   return (
-    <div>
-      <div className="relative h-3 overflow-hidden rounded-full bg-muted">
-        {bookings.map((b) => {
-          const s = pct(new Date(b.start_time).getTime());
-          const e = pct(new Date(b.end_time).getTime());
-          if (e <= s) return null;
-          return (
-            <div key={b.id}
-              title={`${fmtTime(new Date(b.start_time))} - ${fmtTime(new Date(b.end_time))} · ${b.booking_kind === "block" ? "blocked" : b.profiles?.full_name ?? "student"} (${b.status})`}
-              className={`absolute inset-y-0 ${b.status === "approved" ? "bg-primary" : "bg-primary/35"}`}
-              style={{ left: `${s}%`, width: `${e - s}%` }} />
-          );
-        })}
-        {nowPct !== null && (
-          <div className="absolute inset-y-0 w-0.5 bg-foreground" style={{ left: `${nowPct}%` }} />
-        )}
-      </div>
-      <div className="flex justify-between pt-1 text-[10px] text-muted-foreground">
-        <span>{fmtTime(new Date(open))}</span>
-        <span>{fmtTime(new Date(close))}</span>
-      </div>
-    </div>
+    <span className={`flex min-w-0 items-center gap-2 rounded-lg border px-2 py-1.5 transition-colors duration-500 ${
+      lit ? "border-primary/50 bg-accent/40" : stale ? "border-dashed bg-card" : "bg-card"}`}>
+      <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors duration-500 ${
+        lit ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}>
+        <Icon className="h-4 w-4" />
+      </span>
+      <span className={`truncate text-xs font-medium ${stale ? "text-muted-foreground" : ""}`}>{text}</span>
+    </span>
   );
 }
 
@@ -152,7 +153,10 @@ export default function ManagerDashboard() {
   // UI state
   const [view, setView] = useState<View>("rooms");
   const [selected, setSelected] = useState<string | null>(null); // open room (null = all rooms)
-  const [roomView, setRoomView] = useState<RoomView>("requests");
+  const [panel, setPanel] = useState<Panel | null>(null);         // side panel of the open room
+  const [liveOpen, setLiveOpen] = useState(false);                 // open room: 3D view + controls instead of tiles
+  const [day, setDay] = useState("");                              // open room's agenda day ("" = today)
+  const [week, setWeek] = useState<{ key: string; rows: Row[] }>({ key: "", rows: [] });
   const [openIssues, setOpenIssues] = useState<OpenIssue[]>([]);
   const [acting, setActing] = useState<string | null>(null);     // row being saved
   const [nowMs, setNowMs] = useState(0);                          // ticking clock (never Date.now() in render)
@@ -255,6 +259,49 @@ export default function ManagerDashboard() {
   // new requests, check-ins and lost-and-found appear without reloading
   useAutoRefresh(() => profile && load(profile), 20_000, !loading && !!profile);
 
+  // ---------- live strip on the room cards (rooms with a smart device only) ----------
+  const [live, setLive] = useState<Record<string, LiveRoom>>({});
+  const loadLive = useCallback(async (ids: string[]) => {
+    if (ids.length === 0) { setLive({}); return; }
+    const full = await supabase.from("room_devices_visible")
+      .select("facility_id, last_seen_at, config").eq("active", true).in("facility_id", ids);
+    const devs = (full.error   // before upgrade-room-config.sql there is no config column
+      ? (await supabase.from("room_devices_visible").select("facility_id, last_seen_at").eq("active", true).in("facility_id", ids)).data
+      : full.data) as DeviceLite[] | null;
+    // the newest event of each pair (presence, lights, air-con) is all the strip needs
+    const rows = await Promise.all((devs ?? []).map(async (d) => {
+      const got = await Promise.all(GLANCE_PAIRS.map((pair) => supabase.from("room_events").select("at, kind")
+        .eq("facility_id", d.facility_id).in("kind", [...pair]).order("at", { ascending: false }).limit(1)));
+      const events = got.flatMap((x) => (x.data as TwinEvent[] | null) ?? [])
+        .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+      return [d.facility_id, { lastSeenAt: d.last_seen_at, config: d.config ?? null, events }] as const;
+    }));
+    setLive(Object.fromEntries(rows));
+    setNowMs(Date.now());
+  }, []);
+  const assignedKey = assignedIds.join(",");
+  const deviceKey = Object.keys(live).sort().join(",");
+  useEffect(() => {
+    if (!assignedKey) return;
+    const t = setTimeout(() => loadLive(assignedKey.split(",")), 0);
+    return () => clearTimeout(t);
+  }, [assignedKey, loadLive]);
+  // Realtime: the strip changes the moment a room reports something
+  useEffect(() => {
+    if (!deviceKey) return;
+    let pending: ReturnType<typeof setTimeout> | null = null;
+    const soon = () => {                      // a burst of events -> one reload
+      if (pending) return;
+      pending = setTimeout(() => { pending = null; loadLive(assignedKey.split(",")); }, 300);
+    };
+    const channel = supabase.channel("manager-room-strip")
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "room_events", filter: `facility_id=in.(${deviceKey})` }, soon)
+      .subscribe();
+    return () => { if (pending) clearTimeout(pending); supabase.removeChannel(channel); };
+  }, [deviceKey, assignedKey, loadLive]);
+  // backup poll: also keeps "Live" / "Offline" honest (last_seen_at moves every 5 s)
+  useAutoRefresh(() => assignedKey && loadLive(assignedKey.split(",")), 15_000, !!assignedKey);
+
   async function decide(r: Row, status: "approved" | "rejected") {
     if (acting) return;
     // a rejection needs a written reason, because the student is shown it
@@ -320,6 +367,26 @@ export default function ManagerDashboard() {
     const { error } = await supabase.from("reservations").update(patch).eq("id", r.id);
     if (error) { toast.error(error.message); setActing(null); return; }
     toast.success(kind === "checked_in" ? "Marked as attended" : "Marked as no-show");
+    if (profile) await load(profile);
+    setActing(null);
+  }
+
+  /** Take a no-show off the student's record of missed bookings (upgrade-strikes.sql). The no-show stays recorded. */
+  async function removeStrike(r: Reservation) {
+    if (acting) return;
+    const ok = await confirm({
+      title: "Remove this missed booking?",
+      body: "It will stop counting against the student (3 missed bookings in 30 days limits their booking). Use this when the no-show was a mistake or there was a good reason. The student is told.",
+      action: "Remove it",
+    });
+    if (!ok) return;
+    setActing(r.id);
+    const { error } = await supabase.rpc("clear_strike", { p_reservation: r.id });
+    if (error) {
+      toast.error(/clear_strike/.test(error.message) ? "Run upgrade-strikes.sql in Supabase first." : error.message);
+      setActing(null); return;
+    }
+    toast.success("Removed. It no longer counts against the student.");
     if (profile) await load(profile);
     setActing(null);
   }
@@ -404,9 +471,9 @@ export default function ManagerDashboard() {
 
   function openRoom(id: string) {
     setSelected(id);
-    // land on the queue if this room has live requests, otherwise its schedule
-    const waiting = pending.some((r) => r.facility_id === id && new Date(r.end_time).getTime() > nowMs);
-    setRoomView(waiting ? "requests" : "schedule");
+    setPanel(null);
+    setLiveOpen(false);
+    setDay("");
     setNewLf((lf) => ({ ...lf, facility_id: id }));
     window.scrollTo({ top: 0 });
   }
@@ -467,6 +534,37 @@ export default function ManagerDashboard() {
   const firstName = profile?.full_name.split(" ")[0];
   const selectedFacility = selected ? myFacilities.find((f) => f.id === selected) ?? null : null;
 
+  // ---------- the open room's overview ----------
+  const dayKey = clampDay(todayKey, day || todayKey);
+  // the agenda tile shows a week strip; load that week for this room only (all statuses that hold a slot)
+  const weekKey = selected && now ? `${selected}|${stripDays(todayKey, dayKey)[0]}` : "";
+  useEffect(() => {
+    if (!weekKey) return;
+    const [fid, startKey] = weekKey.split("|");
+    let gone = false;
+    const t = setTimeout(async () => {
+      const { data } = await supabase.from("reservations").select("*, profiles(full_name)")
+        .eq("facility_id", fid).in("status", ["approved", "pending"])
+        .gte("start_time", myAt(startKey, "00:00").toISOString())
+        .lt("start_time", myAt(addDays(startKey, 7), "00:00").toISOString())
+        .order("start_time");
+      if (!gone) setWeek({ key: weekKey, rows: (data as Row[]) ?? [] });
+    }, 0);
+    return () => { gone = true; clearTimeout(t); };
+  }, [weekKey, upcoming, pending]);   // reload after every refresh / action as well
+  const roomToday = todayAll.filter((r) => r.facility_id === selected);
+  const weekRows = week.key === weekKey ? week.rows : roomToday;
+  const agendaRows = weekRows.filter((r) => onDay(r, dayKey));
+  const roomAttendance = upcoming
+    .filter((r) => r.facility_id === selected && r.booking_kind !== "block" && needsAttendance(r))
+    .sort((a, b) => new Date(b.start_time).getTime() - new Date(a.start_time).getTime());
+  const roomLive = selected ? live[selected] : undefined;
+  const roomG = roomLive ? roomGlance({
+    events: roomLive.events, bookings: roomToday, lastSeenAt: roomLive.lastSeenAt, now: new Date(now),
+    caps: capabilities(parseConfig(roomLive.config)),
+  }) : null;
+  const roomUnclaimed = roomLost.filter((i) => i.status === "unclaimed");
+
   // the same lists serve "all my rooms" and one open room (they follow `selected`)
   const requestsPane = (
     <>
@@ -482,7 +580,7 @@ export default function ManagerDashboard() {
               </Card>
             ) : (
               /* two requests side by side once the screen is wide enough */
-              <div className="grid gap-3 xl:grid-cols-2">
+              <div className={`grid gap-3 ${selected ? "" : "xl:grid-cols-2"}`}>
               {shownPending.map((r, i) => {
                 const f = fById(r.facility_id);
                 const start = new Date(r.start_time);
@@ -551,31 +649,8 @@ export default function ManagerDashboard() {
             )}
     </>
   );
-  const schedulePane = (
-    <>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-sm text-muted-foreground">
-                Approved bookings. Once a session starts, mark whether the student came.
-              </p>
-              <Button variant="outline" className="h-10 shrink-0 gap-2 px-4 text-sm font-semibold" onClick={() => setStaffBooking(true)}>
-                <CalendarPlus className="h-4 w-4" /> Walk-in / block
-              </Button>
-            </div>
-            {days.length === 0 ? (
-              <Card>
-                <CardContent>
-                  <Empty icon={<CalendarDays className="h-9 w-9 text-muted-foreground/50" />}
-                    title="Nothing scheduled" text="Approved bookings will show up here." />
-                </CardContent>
-              </Card>
-            ) : (
-              days.map(([key, rows]) => (
-                <section key={key} aria-label={fmtRelativeDay(key, new Date(now || 0))}>
-                  <p className="pb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    {fmtRelativeDay(key, new Date(now || 0))} · {rows.length} booking{rows.length === 1 ? "" : "s"}
-                  </p>
-                  <div className="grid gap-2 xl:grid-cols-2">
-                    {rows.map((r, i) => {
+  /** One approved booking with its attendance / cancel actions (schedule tab and the room's agenda panel). */
+  const scheduleRow = (r: Row, i: number) => {
                       const start = new Date(r.start_time);
                       const end = new Date(r.end_time);
                       const started = start.getTime() <= now;
@@ -626,7 +701,20 @@ export default function ManagerDashboard() {
                             ) : (
                             <>
                             {r.checked_in_at ? <Badge className="gap-1"><CheckCircle2 className="h-3 w-3" />checked in</Badge>
-                              : r.no_show ? <Badge variant="destructive">no-show</Badge>
+                              : r.no_show ? (
+                                <>
+                                  <Badge variant="destructive">no-show</Badge>
+                                  {r.strike_cleared_at
+                                    ? <span className="text-xs text-muted-foreground">not counted</span>
+                                    : (
+                                      <Button variant="ghost" className="h-9 px-3 text-sm text-muted-foreground" disabled={!!acting}
+                                        title="Stop this no-show counting against the student"
+                                        onClick={() => removeStrike(r)}>
+                                        Remove strike
+                                      </Button>
+                                    )}
+                                </>
+                              )
                               : started ? (
                                 <>
                                   <Button variant="outline" className="h-9 px-3 text-sm animate-soft-pulse gap-1" disabled={!!acting}
@@ -653,7 +741,32 @@ export default function ManagerDashboard() {
                           </div>
                         </div>
                       );
-                    })}
+  };
+  const schedulePane = (
+    <>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-sm text-muted-foreground">
+                Approved bookings. Once a session starts, mark whether the student came.
+              </p>
+              <Button variant="outline" className="h-10 shrink-0 gap-2 px-4 text-sm font-semibold" onClick={() => setStaffBooking(true)}>
+                <CalendarPlus className="h-4 w-4" /> Walk-in / block
+              </Button>
+            </div>
+            {days.length === 0 ? (
+              <Card>
+                <CardContent>
+                  <Empty icon={<CalendarDays className="h-9 w-9 text-muted-foreground/50" />}
+                    title="Nothing scheduled" text="Approved bookings will show up here." />
+                </CardContent>
+              </Card>
+            ) : (
+              days.map(([key, rows]) => (
+                <section key={key} aria-label={fmtRelativeDay(key, new Date(now || 0))}>
+                  <p className="pb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    {fmtRelativeDay(key, new Date(now || 0))} · {rows.length} booking{rows.length === 1 ? "" : "s"}
+                  </p>
+                  <div className="grid gap-2 xl:grid-cols-2">
+                    {rows.map(scheduleRow)}
                   </div>
                 </section>
               ))
@@ -671,9 +784,9 @@ export default function ManagerDashboard() {
                   Log items handed in at your rooms and track them until someone collects them
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-5 xl:grid xl:grid-cols-[340px_minmax(0,1fr)] xl:items-start xl:gap-6 xl:space-y-0">
+              <CardContent className={`space-y-5 ${selected ? "" : "xl:grid xl:grid-cols-[340px_minmax(0,1fr)] xl:items-start xl:gap-6 xl:space-y-0"}`}>
                 {/* log form (a side column on wide screens) */}
-                <div className="grid gap-2 rounded-xl border bg-muted/30 p-3 sm:grid-cols-3 xl:grid-cols-1">
+                <div className={`grid gap-2 rounded-xl border bg-muted/30 p-3 ${selected ? "sm:grid-cols-2" : "sm:grid-cols-3 xl:grid-cols-1"}`}>
                   <Select value={newLf.facility_id} onValueChange={(v) => setNewLf({ ...newLf, facility_id: v })}>
                     <SelectTrigger aria-label="Found in room" className="w-full"><SelectValue placeholder="Found in room" /></SelectTrigger>
                     <SelectContent>
@@ -776,7 +889,7 @@ export default function ManagerDashboard() {
       wide="full"
     >
       {/* top-center: on phones a bottom toast covered the cards it was announcing */}
-      <Toaster richColors position="top-center" />
+      <AppToaster />
       {confirmDialog}
       {reasonFor && (
         <ReasonDialog key={`${reasonFor.mode}-${reasonFor.row.id}`}
@@ -812,60 +925,104 @@ export default function ManagerDashboard() {
         </Card>
       ) : (
         selectedFacility ? (
-        /* ---------- one room: its requests, schedule, live view, problems, lost & found ---------- */
+        /* ---------- one room: tiles (status, live, agenda, requests, attendance, problems, lost, energy, log) ---------- */
         <div key={selectedFacility.id} className="animate-step-in space-y-5">
           <div className="flex flex-wrap items-center gap-4">
-            <Button variant="outline" className="h-10 shrink-0 gap-2 px-4 text-sm font-semibold" onClick={closeRoom}>
-              <ArrowLeft className="h-4 w-4" /> All rooms
+            <Button variant="outline" className="h-10 shrink-0 gap-2 px-4 text-sm font-semibold"
+              onClick={liveOpen ? () => setLiveOpen(false) : closeRoom}>
+              <ArrowLeft className="h-4 w-4" /> {liveOpen ? "Overview" : "All rooms"}
             </Button>
-            <div className="flex min-w-0 flex-1 items-center gap-3">
-              <div className="hidden h-16 w-20 shrink-0 overflow-hidden rounded-lg bg-muted/40 sm:block">
-                <FacilityIso type={selectedFacility.type} busy={inUse.has(selectedFacility.id)} />
-              </div>
-              <div className="min-w-0">
-                <h2 className="font-display text-2xl font-semibold leading-tight">{selectedFacility.name}</h2>
-                <p className="flex flex-wrap items-center gap-1.5 pt-0.5 text-sm text-muted-foreground">
-                  {selectedFacility.venue} · {typeLabel(selectedFacility.type)} ·
-                  <Users2 className="h-3.5 w-3.5" /> {selectedFacility.capacity}
-                  {rules[selectedFacility.id] && <> · {rules[selectedFacility.id].auto_approve ? "instant booking" : "needs approval"}</>}
-                </p>
-              </div>
+            <div className="min-w-0 flex-1">
+              <h2 className="font-display text-2xl font-semibold leading-tight">{selectedFacility.name}</h2>
+              <p className="flex flex-wrap items-center gap-1.5 pt-0.5 text-sm text-muted-foreground">
+                {selectedFacility.venue} · {typeLabel(selectedFacility.type)} ·
+                <Users2 className="h-3.5 w-3.5" /> {selectedFacility.capacity}
+                {rules[selectedFacility.id] && <> · {rules[selectedFacility.id].auto_approve ? "instant booking" : "needs approval"}</>}
+              </p>
             </div>
-            <Badge variant={inUse.has(selectedFacility.id) ? "destructive" : "default"} className="shrink-0">
-              {inUse.has(selectedFacility.id) ? "In use" : selectedFacility.status !== "active" ? selectedFacility.status : "Free now"}
-            </Badge>
           </div>
-          <DayTimeline rule={rules[selectedFacility.id]} bookings={todayAll.filter((r) => r.facility_id === selectedFacility.id)} now={now} />
 
-          <Tabs value={roomView} onValueChange={(v) => setRoomView(v as RoomView)} className="gap-5">
-            <TabsList className="w-full justify-start overflow-x-auto overflow-y-hidden [scrollbar-width:none] group-data-horizontal/tabs:h-10 sm:w-fit">
-              <TabsTrigger value="requests" className="flex-none px-3">
-                <Inbox className="h-4 w-4" /> Requests <Count n={shownPending.length} />
-              </TabsTrigger>
-              <TabsTrigger value="schedule" className="flex-none px-3">
-                <CalendarDays className="h-4 w-4" /> Schedule <Count n={awaitingAttendance} />
-              </TabsTrigger>
-              <TabsTrigger value="live" className="flex-none px-3">
-                <Radio className="h-4 w-4" /> Live room
-              </TabsTrigger>
-              <TabsTrigger value="problems" className="flex-none px-3">
-                <TriangleAlert className="h-4 w-4" /> Problems <Count n={problemCount} />
-              </TabsTrigger>
-              <TabsTrigger value="lost" className="flex-none px-3">
-                <PackageSearch className="h-4 w-4" /> Lost &amp; found <Count n={unclaimed} />
-              </TabsTrigger>
-            </TabsList>
-            <TabsContent value="requests" className="space-y-3">{requestsPane}</TabsContent>
-            <TabsContent value="schedule" className="space-y-5">{schedulePane}</TabsContent>
-            <TabsContent value="live">
-              {/* 3D twin, live readings, today, room log and remote control; built from bookings if the room has no device */}
-              <FacilityDetail facility={selectedFacility} rule={rules[selectedFacility.id]} canSetup={false} />
-            </TabsContent>
-            <TabsContent value="problems">
-              <RoomReports facilityId={selectedFacility.id} onActiveCount={refreshIssues} />
-            </TabsContent>
-            <TabsContent value="lost">{lostPane}</TabsContent>
-          </Tabs>
+          {liveOpen ? (
+            /* 3D twin, live readings, today, room log and remote control; built from bookings if the room has no device */
+            <FacilityDetail facility={selectedFacility} rule={rules[selectedFacility.id]} canSetup={false} />
+          ) : (
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <StatusTile i={0} facility={selectedFacility} rule={rules[selectedFacility.id]} today={roomToday} now={now}
+              hasDevice={!!roomG} onWalkIn={() => setStaffBooking(true)} onOpen3d={() => setLiveOpen(true)} />
+            {roomG && <LiveTile i={1} facility={selectedFacility} glance={roomG} onOpen={() => setLiveOpen(true)} />}
+            <DayTile i={2} rule={rules[selectedFacility.id]} now={now} dayKey={dayKey} setDay={setDay}
+              week={weekRows} onOpenAgenda={() => setPanel("agenda")} />
+            <RequestTile i={3} rows={shownPending} now={now} acting={acting}
+              onApprove={(r) => decide(r, "approved")} onReject={(r) => decide(r, "rejected")} onAll={() => setPanel("requests")} />
+            <AttendanceTile i={4} rows={roomAttendance} acting={acting}
+              onMark={markAttendance} onAll={() => { setDay(""); setPanel("agenda"); }} />
+            <CountTile i={5} kind="problems" count={issues[selectedFacility.id]?.count ?? 0}
+              hot={!!issues[selectedFacility.id]?.urgent}
+              sub={issues[selectedFacility.id]?.urgent ? "Includes an urgent one" : issues[selectedFacility.id] ? "Reported by students" : "No open reports"}
+              onOpen={() => setPanel("problems")} />
+            <CountTile i={6} kind="lost" count={roomUnclaimed.length} hot={false}
+              sub={roomUnclaimed.length ? roomUnclaimed.slice(0, 2).map((x) => x.item_name).join(", ") + (roomUnclaimed.length > 2 ? "..." : "") : "Nothing waiting to be collected"}
+              onOpen={() => setPanel("lost")} />
+            {roomG && <EnergyTile i={7} facilityId={selectedFacility.id} />}
+            {roomG && <LogTile i={8} facilityId={selectedFacility.id} onOpen={() => setLiveOpen(true)} />}
+          </div>
+          )}
+
+          {/* the full lists open beside the tiles */}
+          <Sheet open={!!panel} onOpenChange={(o) => { if (!o) setPanel(null); }}>
+            <SheetContent className="w-full gap-0 overflow-y-auto text-sm data-[side=right]:sm:max-w-2xl">
+              <SheetHeader className="border-b">
+                <SheetTitle className="font-display text-xl font-semibold">
+                  {panel === "requests" ? "Requests" : panel === "agenda" ? cap(fmtRelativeDay(dayKey, new Date(now || 0))) : panel === "problems" ? "Problems" : "Lost & found"}
+                </SheetTitle>
+                <SheetDescription>
+                  {selectedFacility.name}{panel === "agenda" && ` · ${fmtDay(dayKey)}`}
+                </SheetDescription>
+              </SheetHeader>
+              <div className="space-y-4 p-6">
+                {panel === "requests" && requestsPane}
+                {panel === "agenda" && (() => {
+                  const approved = agendaRows.filter((r) => r.status === "approved");
+                  const waiting = agendaRows.filter((r) => r.status === "pending");
+                  return (
+                    <>
+                      <Button variant="outline" className="h-10 gap-2 px-4 text-sm font-semibold" onClick={() => setStaffBooking(true)}>
+                        <CalendarPlus className="h-4 w-4" /> Walk-in / block
+                      </Button>
+                      {approved.length === 0 && waiting.length === 0 && (
+                        <Empty icon={<CalendarDays className="h-9 w-9 text-muted-foreground/50" />}
+                          title="Nothing booked" text="No bookings or requests on this day." />
+                      )}
+                      {approved.length > 0 && <div className="grid gap-2">{approved.map(scheduleRow)}</div>}
+                      {waiting.length > 0 && (
+                        <section className="space-y-2">
+                          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Waiting for approval</p>
+                          {waiting.map((r) => (
+                            <div key={r.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-primary/60 p-3">
+                              <div className="min-w-0 flex-1">
+                                <p className="font-medium">{r.profiles?.full_name ?? "Student"}</p>
+                                <p className="text-xs text-muted-foreground">{fmtTime(new Date(r.start_time))} - {fmtTime(new Date(r.end_time))} · {r.participants} people</p>
+                              </div>
+                              {new Date(r.end_time).getTime() > now && (
+                                <Button className="h-9 gap-1 px-3 text-sm" disabled={!!acting} onClick={() => decide(r, "approved")}>
+                                  {acting === r.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} Approve
+                                </Button>
+                              )}
+                              <Button variant="outline" className="h-9 gap-1 px-3 text-sm" disabled={!!acting} onClick={() => decide(r, "rejected")}>
+                                <X className="h-3.5 w-3.5" /> Reject
+                              </Button>
+                            </div>
+                          ))}
+                        </section>
+                      )}
+                    </>
+                  );
+                })()}
+                {panel === "problems" && <RoomReports facilityId={selectedFacility.id} onActiveCount={refreshIssues} />}
+                {panel === "lost" && lostPane}
+              </div>
+            </SheetContent>
+          </Sheet>
         </div>
         ) : (
         <Tabs value={view} onValueChange={(v) => setView(v as View)} className="gap-5">
@@ -897,27 +1054,39 @@ export default function ManagerDashboard() {
                 {" Open a room to see its requests, schedule and live view."}
               </p>
               <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                <span className="flex items-center gap-1.5"><span className="h-2.5 w-4 rounded-sm bg-primary" /> approved</span>
-                <span className="flex items-center gap-1.5"><span className="h-2.5 w-4 rounded-sm bg-primary/35" /> pending</span>
-                <span className="flex items-center gap-1.5"><span className="h-3 w-0.5 bg-foreground" /> now</span>
+                <span className="flex items-center gap-1.5"><span className="h-3 w-5 rounded bg-gradient-to-b from-primary to-primary/80" /> approved</span>
+                <span className="flex items-center gap-1.5"><span className="h-3 w-5 rounded border border-dashed border-primary bg-primary/15" /> pending</span>
+                <span className="flex items-center gap-1.5"><span className="h-3 w-5 rounded bg-muted text-foreground/20" style={PAST_STRIPES} /> gone</span>
+                <span className="flex items-center gap-1.5"><span className="h-3.5 w-0.5 rounded-full bg-foreground" /> now</span>
               </div>
               </div>
               <Button className="h-10 shrink-0 gap-2 px-4 text-sm font-semibold" onClick={() => setStaffBooking(true)}>
                 <CalendarPlus className="h-4 w-4" /> Walk-in / block
               </Button>
             </div>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
               {myFacilities.map((f, i) => {
                 const busy = inUse.has(f.id);
                 const waiting = pending.filter((r) => r.facility_id === f.id).length;
                 const todays = todayAll.filter((r) => r.facility_id === f.id);
                 const r = rules[f.id];
+                const lr = live[f.id];
+                const g = lr ? roomGlance({
+                  events: lr.events, bookings: todays, lastSeenAt: lr.lastSeenAt, now: new Date(now),
+                  caps: capabilities(parseConfig(lr.config)),
+                }) : null;
                 return (
-                  <button key={f.id} onClick={() => openRoom(f.id)} aria-label={`Open ${f.name}`}
-                    className="animate-reveal stagger group relative overflow-hidden rounded-xl border bg-card text-left shadow-sm transition-all hover:-translate-y-1 hover:border-primary hover:shadow-lg"
+                  // The whole card opens the room with a click; for keyboards and screen readers the
+                  // room name is the button. A button wrapping the card with an aria-label of just the
+                  // name failed WCAG 2.5.3 (axe label-content-name-mismatch: the card shows much more).
+                  <div key={f.id} onClick={() => openRoom(f.id)}
+                    className="animate-reveal stagger group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border bg-card text-left shadow-sm transition-all hover:-translate-y-1 hover:border-primary hover:shadow-lg has-[:focus-visible]:border-primary has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/50"
                     style={stagger(i)}>
-                    <div className="relative h-32 bg-muted/40">
-                      <FacilityIso type={f.type} busy={busy} />
+                    <div className="relative h-44 w-full shrink-0 bg-muted/40">
+                      <div className={`h-full transition-[filter] duration-500 ${g && !g.online ? "grayscale" : ""}`}>
+                        <FacilityIso type={f.type} busy={busy}
+                          live={g?.online ? { people: g.people, lights: g.lights, ac: g.ac } : undefined} />
+                      </div>
                       {waiting > 0 && (
                         <span className="animate-pop-in absolute right-2 top-2 flex items-center gap-1 rounded-full bg-primary px-2 py-0.5 text-[11px] font-semibold text-primary-foreground shadow">
                           <Inbox className="h-3 w-3" /> {waiting} waiting
@@ -934,14 +1103,25 @@ export default function ManagerDashboard() {
                           <TriangleAlert className="h-3 w-3" /> {issues[f.id].count} problem{issues[f.id].count > 1 ? "s" : ""}
                         </span>
                       )}
+                      {g?.flag && (
+                        <span className="animate-pop-in absolute bottom-2 right-2 flex items-center gap-1 rounded-full border border-primary/60 bg-card px-2 py-0.5 text-[11px] font-semibold text-primary shadow">
+                          <Radio className="h-3 w-3" /> {FLAG_TEXT[g.flag]}
+                        </span>
+                      )}
                     </div>
-                    <div className="space-y-2.5 p-4">
+                    <div className="flex w-full flex-1 flex-col gap-3 p-5">
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <h3 className="font-display font-semibold leading-tight">{f.name}</h3>
+                          <h3 className="font-display text-lg font-semibold leading-tight">
+                            <button type="button" className="text-left outline-none" title={`Open ${f.name}`}
+                              onClick={(e) => { e.stopPropagation(); openRoom(f.id); }}>
+                              {f.name}
+                            </button>
+                          </h3>
                           <p className="text-xs text-muted-foreground">{f.venue} · {typeLabel(f.type)}</p>
                         </div>
-                        <Badge variant={busy ? "destructive" : "default"} className="shrink-0">
+                        {/* green = free, same as everywhere else (usability review O2) */}
+                        <Badge variant={busy ? "destructive" : "outline"} className={busy ? "shrink-0" : "shrink-0 border-available/40 bg-available/10 text-available-text"}>
                           {busy ? "In use" : "Free now"}
                         </Badge>
                       </div>
@@ -949,10 +1129,29 @@ export default function ManagerDashboard() {
                         <span className="flex items-center gap-1"><Users2 className="h-3.5 w-3.5" /> {f.capacity}</span>
                         <span className="flex items-center gap-1"><CalendarDays className="h-3.5 w-3.5" /> {todays.length} today</span>
                         {r && <span>{r.auto_approve ? "instant" : "needs approval"}</span>}
+                        {g && (
+                          <span className="ml-auto flex items-center gap-1">
+                            {g.online
+                              ? <><span className="relative flex h-2 w-2">
+                                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-60" />
+                                  <span className="relative inline-flex h-2 w-2 rounded-full bg-primary" />
+                                </span> Live</>
+                              : <><WifiOff className="h-3 w-3" /> Offline</>}
+                          </span>
+                        )}
                       </p>
-                      <DayTimeline rule={r} bookings={todays} now={now} />
+                      {/* same readings as the room page tiles, read-only */}
+                      {g && (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {g.people !== null && <MiniTile stale={!g.online} on={g.people} Icon={PersonStanding} text={g.people ? "People inside" : "Empty"} />}
+                          {g.lights !== null && <MiniTile stale={!g.online} on={g.lights} Icon={Lightbulb} text={g.lights ? "Lights on" : "Lights off"} />}
+                          {g.ac !== null && <MiniTile stale={!g.online} on={g.ac} Icon={Snowflake} text={g.ac ? "Cooling" : "Air-con off"} />}
+                          <MiniTile stale={!g.online} on={g.kw > 0} Icon={Zap} text={`${g.kw.toFixed(2)} kW`} />
+                        </div>
+                      )}
+                      <div className="mt-auto pt-1"><DayTimeline rule={r} bookings={todays} now={now} /></div>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>

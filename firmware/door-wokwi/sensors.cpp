@@ -39,10 +39,10 @@ void sensorsLoop() {
   }
 }
 
-// Addresses that answer on the I2C bus (0x3C = the screen). Only when a screen
-// is set up, because that is what starts the bus.
+// Addresses that answer on the I2C bus (0x3C = the screen). Only when the
+// OLED is set up, because that is what starts the bus.
 String i2cScanJson() {
-  if (!cfg.display) return "[]";
+  if (!cfg.display || cfg.screenType != SCREEN_OLED) return "[]";
   String out = "[";
   for (uint8_t a = 1; a < 127; a++) {
     Wire.beginTransmission(a);

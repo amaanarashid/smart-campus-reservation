@@ -57,15 +57,25 @@ describe("writing a key into firmware", () => {
     expect(() => writeKey(new Uint8Array(40), "a".repeat(48))).toThrow(/Not an ESP32/);
     expect(() => writeKey(fakeImage(), "bad key!")).toThrow(/Bad key/);
   });
-  it("works on the published Wokwi build", () => {
-    const path = "public/firmware/wokwi/firmware.bin";
-    if (!existsSync(path)) return;                // built by pio run -e wokwi-web
+  it.each(["wokwi", "wokwi-s3"])("works on the published %s build", (folder) => {
+    const path = `public/firmware/${folder}/firmware.bin`;
+    if (!existsSync(path)) return;                // built by pio run -e wokwi-web / wokwi-s3
     const img = new Uint8Array(readFileSync(path));
     expect(imageValid(img)).toBe(true);
     expect(findKeySlot(img)).toBeGreaterThan(0);
     expect(imageValid(writeKey(img, "0123456789abcdef".repeat(3)))).toBe(true);
     expect(findSlot(img, CONFIG_MARKER)).toBeGreaterThan(0);
     expect(imageValid(writeConfig(img, { lights: { pin: 17 } }))).toBe(true);
+  });
+  it("the S3 build's manifest puts the bootloader at 0x0 (the ESP32's is at 0x1000)", () => {
+    const read = (f: string) => JSON.parse(readFileSync(`public/firmware/${f}/manifest.json`, "utf8"));
+    if (existsSync("public/firmware/wokwi-s3/manifest.json")) {
+      const m = read("wokwi-s3");
+      expect(m.builds[0].chipFamily).toBe("ESP32-S3");
+      expect(m.builds[0].parts.find((p: { path: string }) => p.path === "bootloader.bin").offset).toBe(0);
+    }
+    if (existsSync("public/firmware/wokwi/manifest.json"))
+      expect(read("wokwi").builds[0].parts.find((p: { path: string }) => p.path === "bootloader.bin").offset).toBe(0x1000);
   });
 });
 

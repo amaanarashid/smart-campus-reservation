@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Pencil } from "lucide-react";
 
 /** Progress through the booking: shows where you are and what you already picked; past steps are clickable. */
 export function BookingSteps({ current, steps, onGo }: {
@@ -83,5 +83,75 @@ export function Disclosure({ title, hint, icon, children }: {
       </button>
       {open && <div className="animate-field-in border-t p-3.5">{children}</div>}
     </div>
+  );
+}
+
+/** A big, tappable answer for one question of the step-by-step booking form. */
+export function BigChoice({ selected, onClick, icon, children, sub, footer, disabled, label }: {
+  selected?: boolean;
+  onClick: () => void;
+  /** Shown in a round badge above the label. */
+  icon?: ReactNode;
+  children: ReactNode;
+  sub?: ReactNode;
+  /** Small visual under the label, e.g. a length bar. */
+  footer?: ReactNode;
+  disabled?: boolean;
+  /** Spoken name when the visible text alone is not enough. */
+  label?: string;
+}) {
+  return (
+    <button type="button" aria-pressed={selected} onClick={onClick} disabled={disabled} aria-label={label}
+      className={`group relative flex min-h-20 flex-col items-center justify-center gap-1 rounded-2xl border p-3 text-center text-sm font-medium transition-all duration-200 ${
+        selected ? "border-primary bg-accent text-accent-foreground shadow-sm ring-1 ring-primary"
+          : disabled ? "cursor-not-allowed border-dashed bg-transparent text-muted-foreground"
+          : "bg-card hover:-translate-y-0.5 hover:border-primary/60 hover:shadow-md active:translate-y-0"}`}>
+      {selected && (
+        <span className="animate-pop-in absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm" aria-hidden>
+          <Check className="h-3 w-3" strokeWidth={3} />
+        </span>
+      )}
+      {icon && (
+        <span className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors ${
+          selected ? "bg-primary text-primary-foreground" : disabled ? "bg-muted/60" : "bg-muted text-muted-foreground group-hover:bg-accent group-hover:text-accent-foreground"}`} aria-hidden>
+          {icon}
+        </span>
+      )}
+      <span className="leading-tight">{children}</span>
+      {sub && <span className={`text-xs font-normal ${selected ? "text-accent-foreground" : "text-muted-foreground"}`}>{sub}</span>}
+      {footer}
+    </button>
+  );
+}
+
+/** Thin progress bar for the step-by-step booking form. */
+export function WizardProgress({ step, total }: { step: number; total: number }) {
+  const pct = Math.round(((step + 1) / total) * 100);
+  return (
+    <div className="flex items-center gap-3">
+      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted" role="progressbar"
+        aria-label="Booking progress" aria-valuemin={1} aria-valuemax={total} aria-valuenow={step + 1}
+        aria-valuetext={`Step ${step + 1} of ${total}`}>
+        <div className="h-full rounded-full bg-primary transition-all duration-500 ease-out" style={{ width: `${pct}%` }} />
+      </div>
+      <span className="shrink-0 text-xs text-muted-foreground">{step + 1} of {total}</span>
+    </div>
+  );
+}
+
+/** One answer so far, as a chip; tapping it goes back to that question. */
+export function AnswerChip({ icon, children, onClick, label }: {
+  icon: ReactNode;
+  children: ReactNode;
+  onClick: () => void;
+  label: string;
+}) {
+  return (
+    <button type="button" onClick={onClick} aria-label={label}
+      className="animate-pop-in inline-flex items-center gap-1.5 rounded-full bg-accent px-3 py-1 text-xs font-medium text-accent-foreground transition-colors hover:ring-1 hover:ring-primary">
+      <span aria-hidden className="[&>svg]:h-3.5 [&>svg]:w-3.5">{icon}</span>
+      {children}
+      <Pencil className="h-3 w-3 opacity-70" aria-hidden />
+    </button>
   );
 }

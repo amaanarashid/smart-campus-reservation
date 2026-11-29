@@ -77,8 +77,12 @@ function Tile({
       {/* its own layer, so it never restarts the tile's entrance animation */}
       {sending && <span className="tile-sending pointer-events-none absolute inset-0 rounded-xl" aria-hidden />}
       {onToggle
-        ? <button type="button" onClick={onToggle} aria-expanded={expanded} aria-label={`${label}: ${text}. ${expanded ? "Hide" : "Show"} controls`}
-            className={`flex w-full items-center gap-3 p-3 text-left ${failed ? "tile-failed" : ""}`}>{head}</button>
+        // the name comes from what the tile shows ("Lights On ..."), plus a hidden hint:
+        // an aria-label that left out the visible text failed WCAG 2.5.3 (axe label-content-name-mismatch)
+        ? <button type="button" onClick={onToggle} aria-expanded={expanded}
+            className={`flex w-full items-center gap-3 p-3 text-left ${failed ? "tile-failed" : ""}`}>
+            {head}<span className="sr-only">{expanded ? ", hide controls" : ", show controls"}</span>
+          </button>
         : <div className="flex items-center gap-3 p-3">{head}</div>}
       {expanded && <div className="animate-field-in space-y-2.5 border-t px-3 pb-3 pt-2.5">{children}</div>}
       {progress > 0 && (

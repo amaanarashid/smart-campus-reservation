@@ -86,3 +86,72 @@ export function recentFacilityIds(bookings: { facility_id: string; status: strin
   }
   return out;
 }
+
+/** An earlier booking as a request to repeat: where, what kind, how many, how long. */
+export interface RecentRequest {
+  venue: string;
+  categoryId: string;
+  categoryName: string;
+  participants: number;
+  duration: number;
+}
+
+/**
+ * "Book again" without naming a room: rooms are picked for you, so what is
+ * worth repeating is the request. Newest first, no repeats.
+ */
+export function recentRequests(
+  bookings: { facility_id: string; status: string; participants: number; start_time: string; end_time: string }[],
+  rooms: { id: string; venue: string; category_id: string; category_name: string }[],
+  limit = 3,
+): RecentRequest[] {
+  const out: RecentRequest[] = [];
+  for (const b of bookings) {
+    if (b.status !== "approved" && b.status !== "pending") continue;
+    const room = rooms.find((r) => r.id === b.facility_id);
+    if (!room) continue;
+    const duration = Math.round((new Date(b.end_time).getTime() - new Date(b.start_time).getTime()) / 60_000);
+    const req = { venue: room.venue, categoryId: room.category_id, categoryName: room.category_name, participants: b.participants, duration };
+    if (out.some((o) => o.venue === req.venue && o.categoryId === req.categoryId &&
+      o.participants === req.participants && o.duration === req.duration)) continue;
+    out.push(req);
+    if (out.length === limit) break;
+  }
+  return out;
+}
+
+/**
+ * Big buttons for "How many of you?". Up to 8 people: one button per number
+ * (exact, nothing to type). More: four even ranges, each set to its lowest
+ * number, with an exact stepper beside them.
+ */
+export function peopleChoices(max: number): { value: number; label: string }[] {
+  if (max <= 0) return [];
+  if (max <= 8) return Array.from({ length: max }, (_, i) => ({ value: i + 1, label: i === 0 ? "Just me" : String(i + 1) }));
+  const out: { value: number; label: string }[] = [{ value: 1, label: "Just me" }];
+  const step = Math.ceil((max - 1) / 3);
+  for (let lo = 2; lo <= max; lo += step) {
+    const hi = Math.min(max, lo + step - 1);
+    out.push({ value: lo, label: lo === hi ? String(lo) : `${lo} - ${hi}` });
+  }
+  return out;
+}
+
+export type DayPart = "Early hours" | "Morning" | "Afternoon" | "Evening" | "Night";
+
+/** Start times ("HH:MM") grouped by part of the day, in time order; empty parts left out. */
+export function timeGroups(times: string[]): { part: DayPart; times: string[] }[] {
+  const partOf = (t: string): DayPart => {
+    const h = Number(t.slice(0, 2));
+    return h < 6 ? "Early hours" : h < 12 ? "Morning" : h < 17 ? "Afternoon" : h < 21 ? "Evening" : "Night";
+  };
+  const order: DayPart[] = ["Early hours", "Morning", "Afternoon", "Evening", "Night"];
+  return order
+    .map((part) => ({ part, times: times.filter((t) => partOf(t) === part) }))
+    .filter((g) => g.times.length > 0);
+}
+
+/** How free a time is, from the number of rooms that could take the booking. */
+export function freeLevel(freeRooms: number): "plenty" | "last" | "full" {
+  return freeRooms >= 2 ? "plenty" : freeRooms === 1 ? "last" : "full";
+}

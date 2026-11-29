@@ -47,6 +47,7 @@ Each file is safe to re-run. Order matters: later migrations depend on functions
 | 24 | `upgrade-room-pairing.sql` | Connect a device by pairing code: `room_pairings`, `room_pair_poll()`, `claim_room_pairing()` |
 | 25 | `upgrade-room-config.sql` | What is wired to each device (board, parts, pins, IR air-con), `set_room_config()`, device reports; door check-in only for rooms with a keypad |
 | 26 | `upgrade-staff-bookings.sql` | Managers book for a walk-in student or block a room (`staff_create_booking()`); written reason on staff cancel / reject, shown to the student |
+| 27 | `upgrade-strikes.sql` | Missed-booking strikes: 3 no-shows in 30 days = book max 2 days ahead, 1 booking at a time, until they expire; staff can remove one (`clear_strike()`, `clear_user_strikes()`); "Can't make it" release up to the check-in deadline, never a strike (`release_my_booking()`) |
 
 Test data: `seed-test-data.sql` and `seed-room-energy.sql` add tagged demo users and bookings, and `seed-test-data-remove.sql` removes them. Remove them before a real user study.
 

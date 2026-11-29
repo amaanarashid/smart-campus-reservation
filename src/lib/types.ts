@@ -173,7 +173,7 @@ export interface Reservation {
   checked_in_at: string | null;
   no_show: boolean;
   created_at: string;
-  /** Why it was cancelled: user | no_checkin | early_leave | admin | staff. */
+  /** Why it was cancelled: user | no_checkin | early_leave | admin | staff | released (late "can't make it"). */
   cancel_reason?: string | null;
   /** Set when staff made it (upgrade-staff-bookings.sql): a walk-in for a student, or a room block. */
   booking_kind?: "walk_in" | "block" | null;
@@ -183,6 +183,9 @@ export interface Reservation {
   released_at?: string | null;
   /** Minutes added by extensions (upgrade-room-end.sql). */
   extended_mins?: number;
+  /** A no-show whose strike staff removed (upgrade-strikes.sql); the no-show itself stays recorded. */
+  strike_cleared_at?: string | null;
+  strike_cleared_by?: string | null;
 }
 
 export const FACILITY_TYPE_LABELS: Record<string, string> = {

@@ -358,7 +358,7 @@ export default function AdminFacilities({ categories, facilities, rules, fmRows,
                         </TableCell>
                         <TableCell>
                           <span className="inline-flex items-center gap-1.5 text-sm">
-                            <span className={`h-2 w-2 rounded-full ${off ? "bg-muted-foreground/50" : busy ? "bg-primary" : "bg-green-500"}`} />
+                            <span className={`h-2 w-2 rounded-full ${off ? "bg-muted-foreground/50" : busy ? "bg-primary" : "bg-available"}`} />
                             {off ? "Offline" : busy ? "In use" : "Free now"}
                           </span>
                         </TableCell>

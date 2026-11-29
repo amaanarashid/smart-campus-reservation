@@ -1,4 +1,5 @@
-// The door screen (SSD1306 128x64 OLED), and the status LED for boards without one.
+// The door screen: an SSD1306 128x64 OLED here, or a colour TFT (tft.cpp).
+// Boards without a screen use the status LED instead.
 #include "room.h"
 #include <WiFi.h>
 #include <Wire.h>
@@ -8,8 +9,10 @@
 
 static Adafruit_SSD1306 oled(128, 64, &Wire, -1);
 static bool screen = false;              // a screen was found and started
+static bool tft = false;                 // ... and it is the colour TFT
+static int started[6] = {-1, -1, -1, -1, -1, -1};   // the pins it was started on
 String statusLine1 = "Connecting...", statusLine2 = "";
-static String msgLine1 = "", msgLine2 = "";
+String msgLine1 = "", msgLine2 = "";
 unsigned long msgUntil = 0;
 String remoteLine1 = "", remoteLine2 = "";
 unsigned long remoteMsgUntil = 0;
@@ -21,13 +24,40 @@ void displayBegin(int sda, int scl) {
   if (sda < 0 || scl < 0) return;
   Wire.begin(sda, scl);
   screen = oled.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+  tft = false;
+  int pins[6] = {sda, scl, -1, -1, -1, -1};
+  memcpy(started, pins, sizeof(started));
   if (!screen) Serial.println("Screen not found");
+}
+
+static void pinsOf(const RoomConfig &c, int out[6]) {
+  int oledPins[6] = {c.pinSda, c.pinScl, -1, -1, -1, -1};
+  int tftPins[6] = {c.pinSck, c.pinMosi, c.pinCs, c.pinDc, c.pinRst, c.pinBl};
+  memcpy(out, c.screenType == SCREEN_TFT ? tftPins : oledPins, sizeof(int) * 6);
+}
+
+void displayStart(const RoomConfig &c) {
+  if (!c.display) return;
+  if (c.screenType == SCREEN_OLED) { displayBegin(c.pinSda, c.pinScl); return; }
+  tft = screen = tftBegin(c);   // a TFT can't be detected: started = found
+  pinsOf(c, started);
+}
+
+// Parts are started once, at boot. A screen moved to other pins (or swapped
+// for the other type) needs a restart.
+bool displayStartedFor(const RoomConfig &c) {
+  if (!c.display) return true;
+  if ((c.screenType == SCREEN_TFT) != tft) return false;
+  int want[6];
+  pinsOf(c, want);
+  return memcmp(want, started, sizeof(want)) == 0;
 }
 
 bool displayFound() { return screen; }
 
 void draw() {
   if (!screen || !cfg.display) return;
+  if (tft) { tftDraw(); return; }
   oled.clearDisplay();
   oled.setTextColor(SSD1306_WHITE);
   oled.setTextSize(1);
@@ -118,6 +148,7 @@ void drawSetup(const String &line1, const String &line2, const String &big) {
     Serial.println(line1 + (line2.length() ? " / " + line2 : "") + (big.length() ? " / " + big : ""));
   }
   if (!screen) return;
+  if (tft) { tftDrawSetup(line1, line2, big); return; }
   oled.clearDisplay();
   oled.setTextColor(SSD1306_WHITE);
   oled.setTextSize(1);

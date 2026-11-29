@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
 import { cleanCode, formatCode } from "@/lib/room-pairing";
 import {
-  BOARDS, checkConfig, isBoard, kitConfig, kitsFor, parseConfig, type Board, type RoomConfig,
+  BOARDS, checkConfig, isBoard, isSim, kitConfig, kitsFor, parseConfig, type Board, type RoomConfig,
 } from "@/lib/room-config";
 import { readPairCode, usbSupported } from "@/lib/usb-pair-code";
 import type { Facility } from "@/lib/types";
@@ -15,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
-import { ArrowLeft, ArrowRight, Camera, CheckCircle2, CircuitBoard, Download, KeyRound, Laptop, Loader2, TriangleAlert, Usb, Wand2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, Camera, CheckCircle2, CircuitBoard, Cpu, Download, KeyRound, Laptop, Loader2, TriangleAlert, Usb, Wand2 } from "lucide-react";
 import FirmwareInstallButton from "@/components/firmware-install-button";
 import PartsEditor from "@/components/parts-editor";
 
@@ -40,6 +40,7 @@ export interface SmartDevice {
 const ONLINE_WAIT_MS = 60_000;
 const BOARD_CHOICES: { board: Board; title: string; blurb: string; Icon: typeof Laptop }[] = [
   { board: "wokwi-door", title: "Wokwi simulation", blurb: "Runs in VS Code. A zip with the circuit drawn for the parts you pick.", Icon: Laptop },
+  { board: "wokwi-s3", title: "Wokwi ESP32-S3", blurb: "The same, on an ESP32-S3 with the colour screen and IR air-con. Pins as on a real S3 N16R8.", Icon: Cpu },
   { board: "esp32-devkit", title: "ESP32 DevKit", blurb: "A real board. Installed from this browser over USB.", Icon: CircuitBoard },
   { board: "esp32-cam", title: "ESP32-CAM", blurb: "A real board with few free pins: a room controller (lights, IR air-con).", Icon: Camera },
 ];
@@ -130,7 +131,7 @@ export default function SmartRoomConnect({ open, onOpenChange, facilities, devic
     const since = Date.now();
     try {
       const res = await fetch("/api/room/wokwi", {
-        method: "POST", headers: await authHeaders(), body: JSON.stringify({ facility_id: room.id, config: setup }),
+        method: "POST", headers: await authHeaders(), body: JSON.stringify({ facility_id: room.id, board, config: setup }),
       });
       if (!res.ok) { toast.error((await res.json().catch(() => ({}))).error ?? "Could not make the simulation"); return; }
       const blob = await res.blob();
@@ -258,7 +259,7 @@ export default function SmartRoomConnect({ open, onOpenChange, facilities, devic
                 {room?.name}: tick the parts and pick their pins. The firmware is made with exactly this setup. You can change it later in Room setup.
               </DialogDescription>
             </DialogHeader>
-            <PartsEditor board={board} value={setup} onChange={setSetup} showWiring={board !== "wokwi-door"} />
+            <PartsEditor board={board} value={setup} onChange={setSetup} showWiring={!isSim(board)} />
             {!fits(setup) && <p className="text-xs text-destructive">This setup is too large to put in the firmware.</p>}
             <DialogFooter>
               {back("start")}
@@ -268,15 +269,16 @@ export default function SmartRoomConnect({ open, onOpenChange, facilities, devic
         ) : step === "get" ? (
           <>
             <DialogHeader>
-              <DialogTitle className="font-display">{board === "wokwi-door" ? "Download the simulation" : `Install on the ${BOARDS[board].label}`}</DialogTitle>
+              <DialogTitle className="font-display">{isSim(board) ? "Download the simulation" : `Install on the ${BOARDS[board].label}`}</DialogTitle>
               <DialogDescription>
                 Firmware made for {room?.name}, with its key and the {Object.keys(setup).length} part{Object.keys(setup).length === 1 ? "" : "s"} you picked.
                 {replacesDevice && " The room's current device stops working once you do this."}
               </DialogDescription>
             </DialogHeader>
-            {board === "wokwi-door" ? (
+            {isSim(board) ? (
               <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs leading-relaxed text-muted-foreground">
                 <p>You get a zip with the firmware and a circuit drawn for these parts. In VS Code with the <b className="text-foreground">Wokwi Simulator</b> extension: open the folder, press F1, run <b className="text-foreground">Wokwi: Start Simulator</b>. Nothing to build, no code to type.</p>
+                {setup.display?.type === "st7789" && <p>Wokwi has no ST7789, so its ILI9341 stands in for the colour screen, wired the same way. The firmware draws in the 172-pixel strip the real screen has.</p>}
                 <p>The zip holds the device&apos;s key, so keep it to yourself. Downloading again replaces the key.</p>
               </div>
             ) : !link ? (
@@ -298,7 +300,7 @@ export default function SmartRoomConnect({ open, onOpenChange, facilities, devic
             )}
             <DialogFooter>
               {back("parts")}
-              {board === "wokwi-door" ? (
+              {isSim(board) ? (
                 <Button disabled={!!busy} className="gap-2" onClick={downloadSim}>
                   {busy === "make" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Download simulation
                 </Button>
@@ -344,7 +346,7 @@ export default function SmartRoomConnect({ open, onOpenChange, facilities, devic
               <DialogTitle className="font-display">What is wired to this {BOARDS[board].label}?</DialogTitle>
               <DialogDescription>{room?.name}: tick the parts and pick their pins. You can change them later in Room setup.</DialogDescription>
             </DialogHeader>
-            <PartsEditor board={board} value={setup} onChange={setSetup} showWiring={board !== "wokwi-door"} />
+            <PartsEditor board={board} value={setup} onChange={setSetup} showWiring={!isSim(board)} />
             <DialogFooter>
               {back("code")}
               <Button disabled={!!busy || check.errors.length > 0} className="gap-2" onClick={() => claim(setup)}>
@@ -360,7 +362,7 @@ export default function SmartRoomConnect({ open, onOpenChange, facilities, devic
             </DialogHeader>
             <div className="space-y-4">
               {roomPicker}
-              <div className="grid gap-2 sm:grid-cols-3" aria-label="Board">
+              <div className="grid gap-2 sm:grid-cols-2" aria-label="Board">
                 {BOARD_CHOICES.map(({ board: b, title: t, blurb, Icon }) => (
                   <button key={b} type="button" disabled={!targetId} onClick={() => startParts(b)}
                     className="flex flex-col gap-1.5 rounded-lg border p-3 text-left transition-colors hover:border-primary hover:bg-primary/5 disabled:pointer-events-none disabled:opacity-50">

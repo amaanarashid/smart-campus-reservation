@@ -1,4 +1,4 @@
-import type { RoomConfig } from "./room-config";
+import { BOARDS, type Board, type RoomConfig } from "./room-config";
 
 /**
  * A Wokwi circuit (diagram.json) for a room's setup: only the parts the room
@@ -12,6 +12,13 @@ import type { RoomConfig } from "./room-config";
  * Wokwi has no air-con and no IR LED, so LEDs stand in for them; an IR
  * receiver and Wokwi's IR remote are added for Learn (the remote is not an AC
  * remote, so the device records its signal rather than finding a make).
+ *
+ * Wokwi has no ST7789 either: the colour screen is drawn as its ILI9341
+ * (240 x 320, the same SPI wires), and the firmware uses a 172-wide strip of it.
+ *
+ * Two boards: the ESP32 DevKit-C v4 ("wokwi-door") and the ESP32-S3-DevKitC-1
+ * ("wokwi-s3": 8 MB flash as the build expects, no PSRAM since the firmware
+ * does not use it; the pins offered are still the N16R8's).
  */
 
 type Conn = [string, string, string, string[]];
@@ -20,12 +27,16 @@ export interface Diagram {
   version: 1; author: string; editor: "wokwi"; parts: Part[]; connections: Conn[]; dependencies: Record<string, never>;
 }
 
-/** Wokwi's name for an ESP32 DevKit-C v4 pin. */
-const pin = (gpio: number) => `esp:${gpio === 36 ? "VP" : gpio === 39 ? "VN" : gpio}`;
 const GND = "esp:GND.1";
 
-export function wokwiDiagram(cfg: RoomConfig, author = "Campus Reserve"): Diagram {
-  const parts: Part[] = [{ type: "board-esp32-devkit-c-v4", id: "esp", top: 0, left: 0, attrs: {} }];
+export function wokwiDiagram(cfg: RoomConfig, author = "Campus Reserve", board: Board = "wokwi-door"): Diagram {
+  const s3 = BOARDS[board].chip === "esp32s3";
+  /** Wokwi's name for a board pin (the DevKit-C v4 calls 36 and 39 VP and VN). */
+  const pin = (gpio: number) => `esp:${!s3 && gpio === 36 ? "VP" : !s3 && gpio === 39 ? "VN" : gpio}`;
+  const V3 = s3 ? "esp:3V3.1" : "esp:3V3";
+  const parts: Part[] = [s3
+    ? { type: "board-esp32-s3-devkitc-1", id: "esp", top: 0, left: 0, attrs: { flashSize: "8" } }
+    : { type: "board-esp32-devkit-c-v4", id: "esp", top: 0, left: 0, attrs: {} }];
   const connections: Conn[] = [
     ["esp:TX", "$serialMonitor:RX", "", []],
     ["esp:RX", "$serialMonitor:TX", "", []],
@@ -43,9 +54,20 @@ export function wokwiDiagram(cfg: RoomConfig, author = "Campus Reserve"): Diagra
     wire(`${id}:C`, GND, "black");
   };
 
-  if (cfg.display) {
+  if (cfg.display?.type === "st7789") {
+    const d = cfg.display;
+    part("wokwi-ili9341", "tft", -400, -20);
+    wire("tft:VCC", V3, "red");
+    wire("tft:GND", GND, "black");
+    wire("tft:SCK", pin(d.sck), "purple");
+    wire("tft:MOSI", pin(d.mosi), "blue");
+    wire("tft:CS", pin(d.cs), "orange");
+    wire("tft:D/C", pin(d.dc), "green");
+    wire("tft:RST", pin(d.rst), "gray");
+    wire("tft:LED", d.bl !== undefined ? pin(d.bl) : V3, "gold");
+  } else if (cfg.display) {
     part("board-ssd1306", "oled", -130, 10, { i2cAddress: "0x3c" });
-    wire("oled:VCC", "esp:3V3", "red");
+    wire("oled:VCC", V3, "red");
     wire("oled:GND", GND, "black");
     wire("oled:SDA", pin(cfg.display.sda), "blue");
     wire("oled:SCL", pin(cfg.display.scl), "purple");
@@ -75,7 +97,7 @@ export function wokwiDiagram(cfg: RoomConfig, author = "Campus Reserve"): Diagra
   }
   if (cfg.presence) {
     part("wokwi-pir-motion-sensor", "pir", 310, -330);
-    wire("pir:VCC", "esp:3V3", "red");
+    wire("pir:VCC", V3, "red");
     wire("pir:GND", GND, "black");
     wire("pir:OUT", pin(cfg.presence.pir), "violet");
     if (cfg.presence.people !== undefined) {
@@ -91,14 +113,14 @@ export function wokwiDiagram(cfg: RoomConfig, author = "Campus Reserve"): Diagra
     if (cfg.ac.rx !== undefined) {
       part("wokwi-ir-receiver", "irrx", 250, 330);
       part("wokwi-ir-remote", "remote", 220, 420);
-      wire("irrx:VCC", "esp:3V3", "red");
+      wire("irrx:VCC", V3, "red");
       wire("irrx:GND", GND, "black");
       wire("irrx:DAT", pin(cfg.ac.rx), "green");
     }
   }
   if (cfg.temperature) {
     part("wokwi-dht22", "dht", 200, -150, { temperature: "28", humidity: "60" });
-    wire("dht:VCC", "esp:3V3", "red");
+    wire("dht:VCC", V3, "red");
     wire("dht:GND", GND, "black");
     wire("dht:SDA", pin(cfg.temperature.pin), "green");
   }
@@ -112,7 +134,7 @@ export function wokwiDiagram(cfg: RoomConfig, author = "Campus Reserve"): Diagra
     part("wokwi-led", "status", 240, 230, { color: "red", label: "STATUS" });
     part("wokwi-resistor", "rS", 310, 225, { value: "220" });
     if (cfg.status_led.active_low) {   // LED from 3V3 to the pin: lit when the pin is low
-      wire("esp:3V3", "rS:1", "red");
+      wire(V3, "rS:1", "red");
       wire("rS:2", "status:A", "red");
       wire("status:C", pin(cfg.status_led.pin), "red");
     } else {

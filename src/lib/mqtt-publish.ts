@@ -1,4 +1,5 @@
 import mqtt from "mqtt";
+import { mqttUrl } from "./room-pairing";
 
 /**
  * Publish one message to the MQTT broker and disconnect. Serverless-friendly:
@@ -35,7 +36,7 @@ const REASON: Record<number, string> = {
 
 export async function publish(topic: string, payload: string, timeoutMs = 6000):
   Promise<{ ok: true } | { ok: false; error: string; code?: number }> {
-  const url = process.env.MQTT_URL;
+  const url = mqttUrl(process.env.MQTT_URL);
   if (!url) return { ok: false, error: "MQTT not configured" };
   let client: mqtt.MqttClient | null = null;
   const connect = (protocolVersion: 4 | 5) => mqtt.connectAsync(url, {

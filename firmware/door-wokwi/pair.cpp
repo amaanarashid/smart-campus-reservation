@@ -127,10 +127,9 @@ static void takeConfig(JsonDocument &doc, bool restartIfChanged) {
   RoomConfig fresh;
   parseConfig(doc["config"].as<JsonVariantConst>(), fresh);
   fresh.version = version;
-  bool screenMoved = fresh.display != cfg.display || fresh.pinSda != cfg.pinSda || fresh.pinScl != cfg.pinScl;
   cfg = fresh;
-  // the screen was started with the old pins (or the board's default)
-  if (screenMoved && cfg.display && (cfg.pinSda != BOARD_SDA || cfg.pinScl != BOARD_SCL)) {
+  // the screen was started with other pins, another type, or the board's default
+  if (cfg.display && !displayStartedFor(cfg)) {
     delay(200);
     ESP.restart();
   }

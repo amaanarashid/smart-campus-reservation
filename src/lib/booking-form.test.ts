@@ -78,3 +78,58 @@ describe("recentFacilityIds", () => {
       .toEqual(["a", "b", "c"]);
   });
 });
+
+describe("recentRequests", () => {
+  const rooms = [
+    { id: "a", venue: "Library", category_id: "dr", category_name: "Discussion Room" },
+    { id: "b", venue: "Library", category_id: "dr", category_name: "Discussion Room" },
+    { id: "f", venue: "Sports Complex", category_id: "fut", category_name: "Futsal Court" },
+  ];
+  const bk = (facility_id: string, participants: number, hours: number, status = "approved") => ({
+    facility_id, status, participants,
+    start_time: "2026-11-20T10:00:00+08:00",
+    end_time: new Date(new Date("2026-11-20T10:00:00+08:00").getTime() + hours * 3_600_000).toISOString(),
+  });
+  it("repeats the request, not the room, newest first without repeats", async () => {
+    const { recentRequests } = await import("./booking-form");
+    const out = recentRequests([bk("a", 4, 2), bk("b", 4, 2), bk("f", 10, 1), bk("a", 2, 1, "cancelled"), bk("b", 3, 1)], rooms);
+    expect(out).toEqual([
+      { venue: "Library", categoryId: "dr", categoryName: "Discussion Room", participants: 4, duration: 120 },
+      { venue: "Sports Complex", categoryId: "fut", categoryName: "Futsal Court", participants: 10, duration: 60 },
+      { venue: "Library", categoryId: "dr", categoryName: "Discussion Room", participants: 3, duration: 60 },
+    ]);
+  });
+});
+
+describe("peopleChoices", () => {
+  it("gives one button per number for small rooms", async () => {
+    const { peopleChoices } = await import("./booking-form");
+    expect(peopleChoices(3)).toEqual([{ value: 1, label: "Just me" }, { value: 2, label: "2" }, { value: 3, label: "3" }]);
+    expect(peopleChoices(8)).toHaveLength(8);
+    expect(peopleChoices(0)).toEqual([]);
+  });
+  it("gives ranges for big spaces, covering every size once", async () => {
+    const { peopleChoices } = await import("./booking-form");
+    expect(peopleChoices(15).map((c) => c.label)).toEqual(["Just me", "2 - 6", "7 - 11", "12 - 15"]);
+    expect(peopleChoices(10).map((c) => c.label)).toEqual(["Just me", "2 - 4", "5 - 7", "8 - 10"]);
+  });
+});
+
+describe("timeGroups and freeLevel", () => {
+  it("groups by part of the day, in time order", async () => {
+    const { timeGroups } = await import("./booking-form");
+    const g = timeGroups(["00:30", "09:00", "11:30", "12:00", "16:30", "17:00", "20:30", "21:00", "23:30"]);
+    expect(g).toEqual([
+      { part: "Early hours", times: ["00:30"] },
+      { part: "Morning", times: ["09:00", "11:30"] },
+      { part: "Afternoon", times: ["12:00", "16:30"] },
+      { part: "Evening", times: ["17:00", "20:30"] },
+      { part: "Night", times: ["21:00", "23:30"] },
+    ]);
+    expect(timeGroups([])).toEqual([]);
+  });
+  it("labels free rooms", async () => {
+    const { freeLevel } = await import("./booking-form");
+    expect([freeLevel(0), freeLevel(1), freeLevel(3)]).toEqual(["full", "last", "plenty"]);
+  });
+});

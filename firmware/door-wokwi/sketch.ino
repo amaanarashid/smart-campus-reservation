@@ -1,5 +1,5 @@
 /*
- * Campus Reserve - smart room device (ESP32: Wokwi, DevKit or ESP32-CAM)
+ * Campus Reserve - smart room device (ESP32: Wokwi, Wokwi S3, DevKit or ESP32-CAM)
  *
  * One firmware for every room. The board is picked at build time
  * (platformio.ini); everything else comes from the server:
@@ -14,6 +14,7 @@
  * PARTS     door.cpp     servo lock, door switch, keypad check-in / extend,
  *                        green + red lights, buzzer
  *           display.cpp  OLED screen (or the status LED on boards without one)
+ *           tft.cpp      colour screen (ST7789 172x320; an ILI9341 stands in on Wokwi)
  *           room.cpp     presence filter, lights, air-con rules, reminders,
  *                        end of booking, overstay, early release, LED ring
  *           ac.cpp       air-con by relay or IR (with learning the remote)
@@ -34,17 +35,26 @@
  */
 #include "room.h"
 #include <time.h>
+#include <esp_system.h>
 
 void setup() {
   Serial.begin(115200);
   delay(50);
-  Serial.printf("\nCampus Reserve room device %s on %s\n", FW_VERSION, BOARD_NAME);
+  Serial.printf("\nCampus Reserve room device %s on %s (start reason %d)\n", FW_VERSION, BOARD_NAME, (int)esp_reset_reason());
 
   // the setup written into this firmware for its room (first start after an
   // install), else the last setup it ran: the parts work before the network does
-  bool saved = useBakedConfig(cfg) || loadSavedConfig(cfg);
-  if (saved) checkPins(cfg);
-  if (saved && cfg.display) displayBegin(cfg.pinSda, cfg.pinScl);
+  bool baked = useBakedConfig(cfg);
+  bool saved = baked || loadSavedConfig(cfg);
+  if (saved) { checkPins(cfg); printSetup(baked ? "made for this room" : "saved"); }
+  if (saved && cfg.display) displayStart(cfg);
+  else if (!saved && BOARD_TFT[0] >= 0) {     // not set up yet: show the pairing code on the colour screen
+    RoomConfig d;
+    d.display = true; d.screenType = SCREEN_TFT;
+    d.pinSck = BOARD_TFT[0]; d.pinMosi = BOARD_TFT[1]; d.pinCs = BOARD_TFT[2];
+    d.pinDc = BOARD_TFT[3]; d.pinRst = BOARD_TFT[4]; d.pinBl = BOARD_TFT[5];
+    displayStart(d);
+  }
   else displayBegin(BOARD_SDA, BOARD_SCL);
 
   connectWifi();
@@ -56,6 +66,7 @@ void setup() {
 
   checkPins(cfg);                        // parts with pins this board can't give are left off
   if (cfg.display && !displayFound()) partState[P_DISPLAY] = PART_MISSING;
+  printSetup("from the server");
   doorBegin();
   roomBegin();
   acBegin();
@@ -73,5 +84,10 @@ void loop() {
   sensorsLoop();
   if (millis() - lastStatus > STATUS_EVERY_MS) refreshStatus();
   if (msgUntil && millis() > msgUntil) { msgUntil = 0; draw(); }
+  static unsigned long memAt = 0;        // for spotting a memory leak in the serial log
+  if (millis() - memAt > 60000) {
+    memAt = millis();
+    Serial.printf("Memory: %u KB free, lowest so far %u KB\n", ESP.getFreeHeap() / 1024, ESP.getMinFreeHeap() / 1024);
+  }
   delay(5);
 }

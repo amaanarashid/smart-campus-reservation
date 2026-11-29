@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { sha256hex } from "./room-logic";
-import type { Board, RoomConfig } from "./room-config";
+import { isSim, type Board, type RoomConfig } from "./room-config";
 import { writeConfig, writeKey } from "./esp-image";
 
 /**
@@ -12,7 +12,7 @@ import { writeConfig, writeKey } from "./esp-image";
  */
 
 export const FIRMWARE_FOLDER: Record<Board, string> = {
-  "wokwi-door": "wokwi", "esp32-devkit": "esp32-devkit", "esp32-cam": "esp32-cam",
+  "wokwi-door": "wokwi", "wokwi-s3": "wokwi-s3", "esp32-devkit": "esp32-devkit", "esp32-cam": "esp32-cam",
 };
 export const FIRMWARE_PARTS = ["bootloader.bin", "partitions.bin", "boot_app0.bin", "firmware.bin", "manifest.json"] as const;
 
@@ -52,7 +52,7 @@ export async function connectRoom(db: SupabaseClient, f: { id: string; name: str
   board: Board, config: RoomConfig): Promise<{ ok: true } | { ok: false; error: string }> {
   const row = {
     label: `${f.name} ${config.lock ? "door" : "room"}`, key_hash: sha256hex(key), active: true,
-    connection: board === "wokwi-door" ? "wokwi" : "mqtt", last_seen_at: null,
+    connection: isSim(board) ? "wokwi" : "mqtt", last_seen_at: null,
   };
   const { data: existing } = await db.from("room_devices").select("id, config_version").eq("facility_id", f.id).maybeSingle();
   const full = { ...row, board, config, config_version: (existing?.config_version ?? 0) + 1 };
@@ -60,6 +60,8 @@ export async function connectRoom(db: SupabaseClient, f: { id: string; name: str
     ? db.from("room_devices").update(r).eq("id", existing.id)
     : db.from("room_devices").insert({ facility_id: f.id, ...r });
   let { error } = await save(full);
+  if (error && /room_devices_board_check/.test(error.message))   // a board the database does not know yet
+    return { ok: false, error: `Run supabase/upgrade-room-s3.sql first (the database does not know the ${board} board).` };
   if (error && /board|config/.test(error.message)) ({ error } = await save(row));   // before upgrade-room-config.sql
   return error ? { ok: false, error: error.message } : { ok: true };
 }

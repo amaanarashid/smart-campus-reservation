@@ -22,6 +22,7 @@ import { capabilities, parseConfig } from "@/lib/room-config";
 import { twinReading, type TwinBooking, type TwinEvent } from "@/lib/twin-state";
 import { AC_KW, LIGHT_KW, energyReport, lastWeek, type EnergyBooking, type EnergyEvent, type EnergyReport } from "@/lib/energy";
 import { fmtDay, fmtRelativeDay, fmtTime, myAt, myDateKey } from "@/lib/time";
+import { EVENT_LABEL, WARN } from "@/lib/room-events";
 
 // three.js is only downloaded when a facility is opened
 const RoomTwin = dynamic(() => import("@/components/room-twin"), {
@@ -55,16 +56,8 @@ async function findDevice(facilityId: string): Promise<{ data: DeviceRow | null 
 const LIVE_MS = 10_000;     // backup poll; Realtime normally delivers changes within ~0.5 s
 const ENERGY_MS = 60_000;   // slow poll: a week of events for the energy figures
 
-const EVENT_LABEL: Record<string, string> = {
-  unlock_ok: "Door unlocked with code", unlock_denied: "Wrong code at the door",
-  door_open: "Door opened", door_closed: "Door closed",
-  presence_on: "People detected", presence_off: "Room empty",
-  lights_on: "Lights on", lights_off: "Lights off", ac_on: "Air-con on", ac_off: "Air-con off",
-  reminder: "End-of-booking reminder", booking_ended: "Booking ended", overstay: "Still occupied after the end",
-  extended: "Booking extended", extend_denied: "Extension refused", released_early: "Early release check",
-  temperature: "Temperature reading", ir_learned: "Air-con remote learned", ac_no_response: "Air-con not cooling",
-};
-const WARN = new Set(["unlock_denied", "overstay", "extend_denied", "ac_no_response"]);
+// labels for the room log live in lib/room-events.ts (shared with the manager overview)
+
 
 /**
  * One facility, opened from the admin Smart room grid: a 3D twin fed by the
@@ -180,7 +173,8 @@ export default function FacilityDetail({ facility, rule, onBack, canSetup = true
         </div>
         )}
         <div className={`flex flex-wrap items-center gap-2 ${onBack ? "ml-auto" : ""}`}>
-          <Badge variant={reading.status === "in_use" ? "destructive" : reading.status === "free" ? "default" : "secondary"}>
+          <Badge variant={reading.status === "in_use" ? "destructive" : reading.status === "free" ? "outline" : "secondary"}
+            className={reading.status === "free" ? "border-available/40 bg-available/10 text-available-text" : undefined}>
             {statusText}
           </Badge>
           {reading.source === "device" ? (
@@ -286,13 +280,16 @@ export default function FacilityDetail({ facility, rule, onBack, canSetup = true
                 {bookings.map((b) => {
                   const isNow = running?.id === b.id;
                   const ended = new Date(b.end_time).getTime() <= nowMs;
+                  // finished or cancelled: muted colours, not opacity (opacity took the badge below AA contrast)
+                  const done = ended || b.status === "cancelled";
                   return (
-                    <li key={b.id} className={`flex items-center gap-3 rounded-lg border px-3 py-2 ${isNow ? "border-primary/50 bg-accent/40" : ""} ${ended || b.status === "cancelled" ? "opacity-60" : ""}`}>
+                    <li key={b.id} className={`flex items-center gap-3 rounded-lg border px-3 py-2 ${isNow ? "border-primary/50 bg-accent/40" : ""} ${done ? "border-dashed text-muted-foreground" : ""}`}>
                       <span className="w-28 shrink-0 text-sm font-medium tabular-nums">
                         {fmtTime(new Date(b.start_time))} - {fmtTime(new Date(b.end_time))}
                       </span>
                       <span className="min-w-0 flex-1 truncate text-sm">{b.profiles?.full_name ?? "Student"}</span>
-                      <Badge variant={b.status === "approved" ? "default" : b.status === "pending" ? "secondary" : "outline"}>
+                      <Badge variant={done ? "outline" : b.status === "approved" ? "default" : b.status === "pending" ? "secondary" : "outline"}
+                        className={done ? "text-muted-foreground" : undefined}>
                         {b.cancel_reason === "no_checkin" ? "released" : b.checked_in_at ? "checked in" : b.status}
                       </Badge>
                     </li>

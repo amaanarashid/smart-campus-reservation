@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import { supabase } from "@/lib/supabase";
 import { busyQuery } from "@/lib/busy";
 import { accessLabel, accessMessage, canBook, limitProblem, limitsLabel } from "@/lib/access";
+import { STRIKE_DAYS, canRelease, strikeBanner, strikeProblem, strikeStatus, type StrikeRow } from "@/lib/strikes";
 import {
   BusySlot, Facility, FacilityRule, Profile, Reservation, Equipment, typeLabel,
 } from "@/lib/types";
@@ -16,11 +17,14 @@ import {
 import {
   initBandit, isBanditState, rankWithBandit, cascadeUpdate, compactBandit,
 } from "@/lib/bandit";
-import { diversify, usualHour } from "@/lib/suggest";
+import { usualHour } from "@/lib/suggest";
 import { addDays, fmtDay, fmtRelativeDay, fmtTime, myAt, myDateKey, myTimeKey } from "@/lib/time";
 import {
-  clampDuration, durationOptions, firstSlot, fmtDuration, nearestTime, recentFacilityIds, timeOptions,
+  clampDuration, durationOptions, firstSlot, fmtDuration, freeLevel, peopleChoices, recentRequests, timeGroups, timeOptions,
 } from "@/lib/booking-form";
+import {
+  allocate, bestFitRoom, maxCapacity, mergeRules, noRoomReason, spreadTimes, type Want,
+} from "@/lib/allocate";
 import { ensureProfile } from "@/lib/profile";
 import { useAutoRefresh } from "@/lib/use-auto-refresh";
 
@@ -30,16 +34,16 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
+import AppToaster from "@/components/app-toaster";
 import AppShell from "@/components/app-shell";
 import FacilityIso from "@/components/facility-iso";
 import VenueArt from "@/components/venue-art";
 import PopularTimes from "@/components/popular-times";
-import AvailabilityGrid from "@/components/availability-grid";
 import SlotSuggestions from "@/components/slot-suggestions";
-import { BookingSteps, ChoiceChips, Disclosure } from "@/components/booking-ui";
+import { AnswerChip, BigChoice, BookingSteps, Disclosure, WizardProgress } from "@/components/booking-ui";
+import IdeasPanel from "@/components/ideas-panel";
 import ReportProblemDialog, { CATEGORY_ICON } from "@/components/report-problem-dialog";
 import {
   canReport, issuesByFacility, REPORT_CATEGORIES, REPORT_STATUS,
@@ -48,7 +52,8 @@ import {
 import { logEvent } from "@/lib/evaluation";
 import {
   CalendarDays, CalendarPlus, Clock, CheckCircle2, ChevronDown, ArrowLeft, BarChart3, History, PackagePlus,
-  MapPin, Users2, CalendarX, Copy, KeyRound, Loader2, TriangleAlert, MessageSquareWarning, Lock,
+  MapPin, Users2, User, UsersRound, Zap, Sun, Sunrise, Sunset, Moon, DoorOpen, ArrowRight, CalendarX, Copy, KeyRound, Loader2, MessageSquareWarning, Lock,
+  TriangleAlert,
 } from "lucide-react";
 
 const STATUS_COLOR: Record<string, "default" | "secondary" | "destructive" | "outline"> = {
@@ -70,6 +75,27 @@ function hoursOf(rs: FacilityRule[]) {
     open: Math.min(...rs.map((r) => Number(r.open_time.slice(0, 2)))),
     close: Math.min(24, Math.max(...rs.map((r) => Number(r.close_time.slice(0, 2)) + (r.close_time.slice(3, 5) !== "00" ? 1 : 0)))),
   };
+}
+
+/** Icon per part of the day in the start-time list. */
+const PART_ICON: Record<string, ReactNode> = {
+  "Early hours": <Moon className="h-3.5 w-3.5" aria-hidden />,
+  Morning: <Sunrise className="h-3.5 w-3.5" aria-hidden />,
+  Afternoon: <Sun className="h-3.5 w-3.5" aria-hidden />,
+  Evening: <Sunset className="h-3.5 w-3.5" aria-hidden />,
+  Night: <Moon className="h-3.5 w-3.5" aria-hidden />,
+};
+
+/** Three little bars: how many rooms are free for the group at a time (3 = three or more). */
+function Meter({ free, inverted = false }: { free: number; inverted?: boolean }) {
+  return (
+    <span className="flex gap-0.5" aria-hidden>
+      {[0, 1, 2].map((i) => (
+        <span key={i} className={`h-1 w-2.5 rounded-full ${
+          i < Math.min(free, 3) ? (inverted ? "bg-primary-foreground" : "bg-available") : inverted ? "bg-primary-foreground/30" : "bg-muted-foreground/25"}`} />
+      ))}
+    </span>
+  );
 }
 
 /** How many upcoming bookings the desktop side column shows. */
@@ -110,13 +136,27 @@ export default function StudentDashboard() {
   const flowRef = useRef<HTMLDivElement>(null);
   const suggestionsRef = useRef<HTMLDivElement>(null);
 
-  // navigation: venue -> facility -> booking form
+  // navigation: venue -> (kind, when a venue has several) -> booking form.
+  // The student never picks a room: allocate() does, when they book.
   const [venue, setVenue] = useState<string | null>(null);
-  const [facility, setFacility] = useState<Facility | null>(null);
+  const [kind, setKind] = useState<string | null>(null);   // category_id
+  // step-by-step form: 0 = how many, 1 = how long, 2 = when
+  const [wizStep, setWizStep] = useState(0);
+  const [whenMode, setWhenMode] = useState<"soonest" | "today" | "tomorrow" | "date" | null>(null);
+  // 12 am - 6 am start times stay folded away unless asked for (24-hour rooms)
+  const [showEarly, setShowEarly] = useState(false);
+  // highlight an answer only once the student has given it, never a default
+  const [peoplePicked, setPeoplePicked] = useState(false);
+  const [lengthPicked, setLengthPicked] = useState(false);
+  const bookingCardRef = useRef<HTMLElement>(null);
+  // bookings of the chosen kind per day ("kind|day"), to show which start
+  // times still have a free room and which room the request would get
+  const [busyCache, setBusyCache] = useState<Record<string, BusySlot[]>>({});
+  const [busyTick, setBusyTick] = useState(0);
 
   // booking form
   const [date, setDate] = useState<string>(() => myDateKey());
-  // empty until a room is opened; then the soonest bookable start, or what the student picked
+  // empty until a kind is opened; then the soonest bookable start, or what the student picked
   const [startTime, setStartTime] = useState("");
   const [duration, setDuration] = useState(60);
   const [participants, setParticipants] = useState(2);
@@ -142,6 +182,11 @@ export default function StudentDashboard() {
   const [extendingId, setExtendingId] = useState<string | null>(null);
   /** two-step cancel: the booking waiting for "Yes, cancel" (heuristic review: no undo for a cancel) */
   const [confirmCancel, setConfirmCancel] = useState<string | null>(null);
+  /** "Can't make it" (too late to cancel): the booking waiting for "Yes, release it" */
+  const [confirmRelease, setConfirmRelease] = useState<string | null>(null);
+  const [releasingId, setReleasingId] = useState<string | null>(null);
+  /** own no-shows from the strike window (upgrade-strikes.sql) */
+  const [strikeRows, setStrikeRows] = useState<StrikeRow[]>([]);
   // room feedback
   const [myReports, setMyReports] = useState<RoomReport[]>([]);
   const [openIssues, setOpenIssues] = useState<{ facility_id: string; category: ReportCategory; urgency: ReportUrgency }[]>([]);
@@ -160,6 +205,11 @@ export default function StudentDashboard() {
       .from("reservations").select("*").eq("user_id", uid)
       .order("start_time", { ascending: false }).limit(20);
     setMyBookings((data as Reservation[]) ?? []);
+    // own no-shows in the strike window; the last 20 bookings above may not reach back that far
+    const { data: missed } = await supabase
+      .from("reservations").select("*").eq("user_id", uid).eq("no_show", true)
+      .gte("start_time", new Date(Date.now() - STRIKE_DAYS * 86_400_000).toISOString());
+    setStrikeRows((missed as StrikeRow[]) ?? []);
     // own reports + known open issues (upgrade-room-reports.sql; absent = none)
     const [{ data: rep }, { data: iss }] = await Promise.all([
       supabase.from("room_reports").select("*").eq("reporter_id", uid).order("created_at", { ascending: false }).limit(50),
@@ -215,6 +265,7 @@ export default function StudentDashboard() {
       loadBookings(profile.id),
     ]);
     setBusyNow(new Set((cur ?? []).map((x) => x.facility_id)));
+    setBusyTick((t) => t + 1);
     setNowMs(Date.now());
   }, 20_000, !loading && !!profile);
 
@@ -224,30 +275,38 @@ export default function StudentDashboard() {
     return { start, end: new Date(start.getTime() + duration * 60000) };
   }
 
-  function validateRules(start: Date, end: Date): string | null {
-    if (!facility) return "Pick a facility first.";
-    const rule = rules[facility.id];
-    if (!rule) return "No booking rules configured for this facility.";
+  /**
+   * Checks that do not depend on which room is picked. Each room's own hours
+   * and lengths are left to allocate(), and the database checks it all again.
+   */
+  function validateRequest(start: Date, end: Date): string | null {
+    if (!kind || kindRooms.length === 0) return "Pick what you want to book first.";
     const now = new Date();
     if (start <= now) return "That time is in the past.";
-    if (duration < rule.min_duration_mins)
-      return `Minimum booking for ${facility.name} is ${rule.min_duration_mins} minutes.`;
-    if (duration > rule.max_duration_mins)
-      return `Maximum booking for ${facility.name} is ${rule.max_duration_mins} minutes.`;
-    const maxDay = new Date(now); maxDay.setDate(maxDay.getDate() + rule.max_advance_days);
-    if (start > maxDay) return `Bookings open ${rule.max_advance_days} days in advance.`;
-    if (participants > facility.capacity)
-      return `${facility.name} holds ${facility.capacity}; reduce the group size.`;
-    if (!canBook(rule, profile?.member_type)) return accessMessage(rule.category_name, rule);
-    const limit = limitProblem(rule.category_name, rule,
-      myBookings.map((b) => ({ ...b, sameType: facilities.find((x) => x.id === b.facility_id)?.category_id === facility.category_id })),
+    if (participants > maxPeople)
+      return `The biggest ${kindName.toLowerCase()} here holds ${maxPeople}; make the group smaller.`;
+    // fair-use limits are set per kind, so any room's rule carries them
+    const anyRule = rules[kindRooms[0].id];
+    const limit = limitProblem(kindName, anyRule,
+      myBookings.map((b) => ({ ...b, sameType: facilities.find((x) => x.id === b.facility_id)?.category_id === kind })),
       start, end, now);
     if (limit) return limit;
-    const open = myAt(date, rule.open_time.slice(0, 5));
-    const close = myAt(date, rule.close_time.slice(0, 5));
-    if (start < open || end > close)
-      return `${facility.name} operates ${rule.open_time.slice(0, 5)}-${rule.close_time.slice(0, 5)}.`;
+    // missed-booking limits (same wording as the database)
+    const upcoming = myBookings.filter((b) => (b.status === "pending" || b.status === "approved") && new Date(b.end_time) > now).length;
+    const strike = strikeProblem(strikeStatus(strikeRows, now), start, upcoming, now);
+    if (strike) return strike;
     return null;
+  }
+
+  /** All bookings in these rooms on one day (Malaysia time). */
+  async function fetchDayBusy(ids: string[], day: string): Promise<BusySlot[]> {
+    if (ids.length === 0) return [];
+    const from = myAt(day, "00:00").toISOString();
+    const to = myAt(addDays(day, 1), "00:00").toISOString();
+    const { data } = await busyQuery((t) => supabase.from(t).select("id,facility_id,start_time,end_time,status")
+      .in("facility_id", ids).in("status", ["pending", "approved"])
+      .lt("start_time", to).gt("end_time", from));
+    return (data as BusySlot[] | null) ?? [];
   }
 
   async function equipmentShortfall(start: Date, end: Date): Promise<string | null> {
@@ -277,32 +336,50 @@ export default function StudentDashboard() {
     return null;
   }
 
-  async function bookAt(start: Date, end: Date, fromSuggestion?: ScoredSlot, rank?: number) {
-    if (!profile || !facility) return;
-    // a suggestion may be for a different facility of the same category
-    const target = fromSuggestion
-      ? facilities.find((f) => f.id === fromSuggestion.facilityId) ?? facility
-      : facility;
-    const rule = rules[target.id];
+  /**
+   * Pick the room and book it. Rooms are tried best first (allocate); if the
+   * database says one was taken in the same moment, the next one is tried.
+   * The insert is an ordinary student request, so enforce_booking_rules()
+   * still checks it - do not move this into a SECURITY DEFINER function,
+   * the trigger skips those.
+   */
+  async function allocateAndBook(start: Date, end: Date, fromSuggestion?: ScoredSlot, rank?: number) {
+    if (!profile || !kind) return;
 
     const shortfall = await equipmentShortfall(start, end);
     if (shortfall) { toast.error(shortfall); return; }
 
-    const status = rule?.auto_approve ? "approved" : "pending";
-    const { data: created, error } = await supabase.from("reservations").insert({
-      facility_id: target.id, user_id: profile.id,
-      start_time: start.toISOString(), end_time: end.toISOString(),
-      participants, purpose: purpose || null, status,
-    }).select().single();
-
-    if (error || !created) {
-      if (error?.message.includes("no_overlap")) {
-        toast.error("That slot was taken just now - here are alternatives.");
-        await suggestAlternatives();
-      } else toast.error(error?.message ?? "Booking failed");
+    const day = myDateKey(start);
+    const fresh = await fetchDayBusy(kindRooms.map((f) => f.id), day);
+    setBusyCache((c) => ({ ...c, [`${kind}|${day}`]: fresh }));
+    const want: Want = { start, end, participants };
+    const order = allocate(kindRooms, rules, fresh, want, new Date(), { avoid: urgentRooms });
+    if (order.length === 0) {
+      toast.error(noRoomReason(kindRooms, rules, fresh, want, new Date()));
+      await suggestAlternatives(start);
       return;
     }
 
+    for (const room of order) {
+      const status = rules[room.id]?.auto_approve ? "approved" : "pending";
+      const { data: created, error } = await supabase.from("reservations").insert({
+        facility_id: room.id, user_id: profile.id,
+        start_time: start.toISOString(), end_time: end.toISOString(),
+        participants, purpose: purpose || null, status,
+      }).select().single();
+      // taken between our check and the insert: try the next room
+      if (error?.message.includes("no_overlap")) continue;
+      if (error || !created) { toast.error(error?.message ?? "Booking failed"); return; }
+      await afterBooking(created as Reservation, room, status, start, end, fromSuggestion, rank);
+      return;
+    }
+    toast.error("Those rooms were taken just now - here are the closest free times.");
+    await suggestAlternatives(start);
+  }
+
+  async function afterBooking(created: Reservation, room: Facility, status: string, start: Date, end: Date,
+    fromSuggestion?: ScoredSlot, rank?: number) {
+    if (!profile) return;
     const eqRows = Object.entries(equipReq)
       .filter(([, q]) => q > 0)
       .map(([equipment_id, qty]) => ({ reservation_id: created.id, equipment_id, qty }));
@@ -311,10 +388,9 @@ export default function StudentDashboard() {
       if (eqErr) toast.warning("Booked, but equipment request failed: " + eqErr.message);
     }
 
-    const where = target.id !== facility.id ? ` - ${target.name}` : "";
     toast.success(status === "approved"
-      ? "Booked and auto-approved" + where + (eqRows.length ? " - equipment reserved" : "")
-      : "Request submitted for approval" + where + (eqRows.length ? " with equipment" : ""));
+      ? `Booked: ${room.name}` + (eqRows.length ? " - equipment reserved" : "")
+      : `Requested: ${room.name} - staff will approve it` + (eqRows.length ? " with equipment" : ""));
 
     if (fromSuggestion && suggestions) {
       const idx = rank ?? 0;
@@ -325,10 +401,11 @@ export default function StudentDashboard() {
       // learn against the hour the student ASKED for
       const ctx = suggestCtx ?? { preferredHour: Number(startTime.split(":")[0]), peaks: DEFAULT_PEAKS };
       await learnFrom(suggestions, idx, ctx.preferredHour, ctx.peaks);
-    } else if (pickedOffer && pickedOffer.slot.facilityId === target.id
+    } else if (pickedOffer
       && pickedOffer.slot.start.getTime() === start.getTime() && pickedOffer.slot.end.getTime() === end.getTime()) {
-      // booked exactly the offered slot they tapped; logged apart from the
-      // "time is taken" suggestions so the two acceptance rates stay separate
+      // booked exactly the offered time they tapped (the room is picked for
+      // them, so any room counts); logged apart from the "time is taken"
+      // suggestions so the two acceptance rates stay separate
       const s = pickedOffer.slot;
       logEvent("rec_offer_accepted", {
         num: pickedOffer.rank,
@@ -346,8 +423,10 @@ export default function StudentDashboard() {
     setPurpose("");
     setStartTime("");
     setDate(myDateKey());
-    setFacility(null);
+    setKind(null);
     setVenue(null);
+    setWizStep(0);
+    setWhenMode(null);
     setJustBooked(created.id);
     setView("bookings");
     window.scrollTo(0, 0);
@@ -378,15 +457,16 @@ export default function StudentDashboard() {
   }
 
   /**
-   * Free slots for a request, across the room's category, ranked by the
-   * student's bandit. `wide` keeps a longer candidate list so a varied
-   * shortlist can be cut from it.
+   * Free slots for a request, across every room of the kind, ranked by the
+   * student's bandit. The room the group fits best stands in as the
+   * "requested" room, so the same-room factor means "best-sized room".
+   * `wide` keeps a longer candidate list so a varied shortlist can be cut from it.
    */
-  async function findSlots(f: Facility, day: string, dur: number, people: number, preferredHour: number | null, wide: boolean) {
+  async function findSlots(requested: Facility, day: string, dur: number, people: number, preferredHour: number | null, wide: boolean) {
     const LOOK_AHEAD = 2;
 
     // every facility of the same category is a candidate
-    const ids = facilities.filter((x) => x.category_id === f.category_id).map((x) => x.id);
+    const ids = facilities.filter((x) => x.category_id === requested.category_id).map((x) => x.id);
     const from = myAt(day, "00:00").toISOString();
     const to = myAt(addDays(day, LOOK_AHEAD + 1), "00:00").toISOString();
     const since = myAt(addDays(myDateKey(), -60), "00:00").toISOString();
@@ -404,7 +484,7 @@ export default function StudentDashboard() {
 
     const peaks = learnPeakHours(hist ?? []);
     const out = recommendAcross({
-      requested: f, facilities: facilities.filter((x) => canBook(rules[x.id], profile?.member_type)), rules,
+      requested, facilities: facilities.filter((x) => canBook(rules[x.id], profile?.member_type)), rules,
       reservations: (res as BusySlot[] | null) ?? [],
       date: day, durationMins: dur, participants: people, preferredHour,
       weights: profile?.rec_weights ?? DEFAULT_WEIGHTS,
@@ -417,11 +497,14 @@ export default function StudentDashboard() {
     return { out, peaks, ranked: rankWithBandit(out.slots, bandit) };
   }
 
-  async function suggestAlternatives() {
-    if (!facility || !rules[facility.id]) return;
-    const preferredHour = Number(startTime.split(":")[0]);
-    const { out, peaks, ranked } = await findSlots(facility, date, duration, participants, preferredHour, false);
-    const shown = ranked.slice(0, 4);
+  /** Nothing free for the request: the closest free times instead (they book on tap). */
+  async function suggestAlternatives(asked: Date) {
+    const requested = bestFitRoom(kindRooms, participants);
+    if (!requested) return;
+    const day = myDateKey(asked);
+    const preferredHour = Number(myTimeKey(asked).split(":")[0]);
+    const { out, peaks, ranked } = await findSlots(requested, day, duration, participants, preferredHour, true);
+    const shown = spreadTimes(ranked, 4);
 
     setSuggestions(shown);
     setSuggestCtx({ preferredHour, peaks });
@@ -433,7 +516,7 @@ export default function StudentDashboard() {
     }
     if (shown.length === 0) toast.info(out.rejectedReason ?? "No free slots nearby - try another date.");
     else if (out.usedLookAhead)
-      toast.info(`${fmtRelativeDay(date)} is full everywhere - showing the next days with space.`);
+      toast.info(`${fmtRelativeDay(day)} is full everywhere - showing the next days with space.`);
   }
 
   async function checkAndBook() {
@@ -441,20 +524,9 @@ export default function StudentDashboard() {
     setSuggestions(null);
     try {
       const { start, end } = buildWindow();
-      const ruleError = validateRules(start, end);
-      if (ruleError) { toast.error(ruleError); return; }
-      const { data: clash } = await busyQuery((t) => supabase
-        .from(t).select("id")
-        .eq("facility_id", facility!.id)
-        .in("status", ["pending", "approved"])
-        .lt("start_time", end.toISOString()).gt("end_time", start.toISOString())
-        .limit(1));
-      if (clash && clash.length > 0) {
-        toast.error("That time is taken. Here are the best alternatives:");
-        await suggestAlternatives();
-        return;
-      }
-      await bookAt(start, end);
+      const problem = validateRequest(start, end);
+      if (problem) { toast.error(problem); return; }
+      await allocateAndBook(start, end);
     } finally {
       setChecking(false);
     }
@@ -464,77 +536,169 @@ export default function StudentDashboard() {
   const venues = Array.from(new Set(facilities.map((f) => f.venue)));
   const venueFacilities = facilities.filter((f) => f.venue === venue);
   const venueHours = hoursOf(venueFacilities.map((f) => rules[f.id]).filter(Boolean));
-  // rooms this student can book first, so nothing locked is in the way
-  const mixedTypes = new Set(venueFacilities.map((f) => f.type)).size > 1;
-  const sortedRooms = [...venueFacilities].sort((a, b) =>
-    Number(!canBook(rules[a.id], profile?.member_type)) - Number(!canBook(rules[b.id], profile?.member_type)));
-  const facilityEquipment = facility
-    ? equipment.filter((e) => e.facility_type === facility.type)
-    : [];
-  const rule = facility ? rules[facility.id] : null;
-  const roomHours = hoursOf(rule ? [rule] : []);
-  const durations = durationOptions(rule);
-  const starts = timeOptions(rule, date, duration, new Date(nowMs || 0));
+  /** The kinds of space in a place, with whether this student may book them. */
+  const kindsIn = (v: string | null) => {
+    const out: { id: string; name: string; type: string; rooms: Facility[]; locked: boolean }[] = [];
+    for (const f of facilities.filter((x) => x.venue === v)) {
+      let k = out.find((x) => x.id === f.category_id);
+      if (!k) {
+        k = { id: f.category_id, name: f.category_name, type: f.type, rooms: [], locked: true };
+        out.push(k);
+      }
+      k.rooms.push(f);
+      if (canBook(rules[f.id], profile?.member_type)) k.locked = false;
+    }
+    return out.sort((a, b) => Number(a.locked) - Number(b.locked) || a.name.localeCompare(b.name));
+  };
+  const venueKinds = kindsIn(venue);
+  // the rooms allocate() chooses from: this kind, here, and allowed for this student
+  const kindRooms = venueFacilities.filter((f) => f.category_id === kind && canBook(rules[f.id], profile?.member_type));
+  const kindName = kindRooms[0]?.category_name ?? "";
+  const kindType = kindRooms[0]?.type ?? "";
+  const maxPeople = maxCapacity(kindRooms);
+  const formRule = mergeRules(kindRooms.map((f) => rules[f.id]));
+  const kindHours = hoursOf(kindRooms.map((f) => rules[f.id]).filter(Boolean));
+  const facilityEquipment = kind ? equipment.filter((e) => e.facility_type === kindType) : [];
+  const durations = durationOptions(formRule);
+  const clock = new Date(nowMs || 0);
+  const starts = timeOptions(formRule, date, duration, clock);
   const slotReady = starts.includes(startTime);
   const equipCount = Object.values(equipReq).reduce((a, q) => a + q, 0);
+  // rooms with an urgent open problem are given out last
+  const urgentRooms = new Set(Object.entries(issuesByFacility(openIssues))
+    .filter(([, v]) => v.urgent).map(([id]) => id));
+  const todayKeyNow = myDateKey(clock);
+  const busyFor = (day: string) => (kind ? busyCache[`${kind}|${day}`] ?? null : null);
+  const busyForDay = busyFor(date);
+  const wantAt = (t: string, day = date): Want => {
+    const s = myAt(day, t);
+    return { start: s, end: new Date(s.getTime() + duration * 60000), participants };
+  };
+  /** Rooms that could take a start time, best first; null while that day is loading. */
+  const roomsAt = (t: string, day = date) => {
+    const b = busyFor(day);
+    return b ? allocate(kindRooms, rules, b, wantAt(t, day), clock, { avoid: urgentRooms }) : null;
+  };
+  const roomAt = (t: string) => roomsAt(t)?.[0] ?? null;
+  const preview = slotReady ? roomAt(startTime) : null;
+  // "Soonest": the first start today with a room free for this group and length
+  const soonest = timeOptions(formRule, todayKeyNow, duration, clock).find((t) => (roomsAt(t, todayKeyNow)?.length ?? 0) > 0) ?? null;
+  const previewRule = preview ? rules[preview.id] : null;
+  const fullAtPick = slotReady && !!busyForDay && !preview;
+  const allAuto = kindRooms.length > 0 && kindRooms.every((f) => rules[f.id]?.auto_approve);
+  const noneAuto = kindRooms.every((f) => !rules[f.id]?.auto_approve);
+  const shownRule = previewRule ?? (kindRooms[0] ? rules[kindRooms[0].id] : null);
+
+  // load the chosen day and today (for "Soonest"), and again on auto-refresh
+  useEffect(() => {
+    if (!kind) return;
+    let stale = false;
+    const ids = kindRooms.map((f) => f.id);
+    const days = Array.from(new Set([date, todayKeyNow]));
+    (async () => {
+      const lists = await Promise.all(days.map((d) => fetchDayBusy(ids, d)));
+      if (stale) return;
+      setBusyCache((c) => {
+        const next = { ...c };
+        days.forEach((d, i) => { next[`${kind}|${d}`] = lists[i]; });
+        return next;
+      });
+    })();
+    return () => { stale = true; };
+    // the rooms of a kind do not change while its form is open
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kind, venue, date, todayKeyNow, busyTick]);
 
   // ---------- moving through the steps ----------
-  function openRoom(f: Facility) {
-    const r = rules[f.id];
-    const d = clampDuration(duration, r);
-    const clock = new Date();
-    setVenue(f.venue);
-    setFacility(f);
-    setParticipants(Math.min(2, f.capacity));
+  /** Open the form for one kind of space in a place; `preset` repeats an earlier request. */
+  function openKind(v: string, categoryId: string, preset?: { participants: number; duration: number }) {
+    const rooms = facilities.filter((f) => f.venue === v && f.category_id === categoryId && canBook(rules[f.id], profile?.member_type));
+    if (rooms.length === 0) return;
+    const r = mergeRules(rooms.map((f) => rules[f.id]));
+    const d = clampDuration(preset?.duration ?? duration, r);
+    const clockNow = new Date();
+    setVenue(v);
+    setKind(categoryId);
+    setParticipants(Math.max(1, Math.min(preset?.participants ?? 2, maxCapacity(rooms))));
     setDuration(d);
     setEquipReq({});
     setSuggestions(null);
-    // comparing rooms: keep the chosen time if it also works here
-    const sameDay = timeOptions(r, date, d, clock);
-    if (!sameDay.includes(startTime)) {
-      // keep the day the student was looking at, if the room has time left on it
-      if (sameDay.length > 0) setStartTime(nearestTime(sameDay, startTime));
-      else {
-        const slot = firstSlot(r, d, clock);
-        setDate(slot.date);
-        setStartTime(slot.time);
-      }
+    setPickedOffer(null);
+    // nothing chosen for them: the time is picked on the "When?" step.
+    // "Book again" already knows the group and length, so it starts there.
+    setStartTime("");
+    setWhenMode(null);
+    setPeoplePicked(!!preset);
+    setLengthPicked(!!preset);
+    setDate(timeOptions(r, myDateKey(clockNow), d, clockNow).length > 0 ? myDateKey(clockNow) : firstSlot(r, d, clockNow).date);
+    setWizStep(preset ? 2 : 0);
+  }
+
+  function choosePeople(n: number, advance = true) {
+    setParticipants(Math.max(1, Math.min(n, maxPeople)));
+    setPeoplePicked(true);
+    setSuggestions(null);
+    if (advance) setWizStep(1);
+  }
+
+  function chooseLength(d: number) {
+    setDuration(d);
+    setLengthPicked(true);
+    setSuggestions(null);
+    // a time picked earlier may not fit the new length
+    if (startTime && !timeOptions(formRule, date, d, new Date()).includes(startTime)) setStartTime("");
+    setWizStep(2);
+  }
+
+  function chooseWhen(mode: "soonest" | "today" | "tomorrow" | "date") {
+    setWhenMode(mode);
+    setSuggestions(null);
+    setPickedOffer(null);
+    const today = myDateKey();
+    if (mode === "soonest") {
+      setDate(today);
+      setStartTime(soonest ?? "");
+    } else if (mode === "today") {
+      setDate(today);
+      setStartTime("");
+    } else if (mode === "tomorrow") {
+      setDate(addDays(today, 1));
+      setStartTime("");
+    } else {
+      // keep a day already picked, else start the picker at the day after tomorrow
+      if (date <= addDays(today, 1)) setDate(addDays(today, Math.min(2, formRule?.max_advance_days ?? 2)));
+      setStartTime("");
     }
   }
 
-  /** A free cell in the venue grid: open that room at that time. */
-  function pickFromGrid(facilityId: string, time: string) {
-    const f = facilities.find((x) => x.id === facilityId);
-    if (!f) return;
-    openRoom(f);
-    setDate(todayKey);
-    setStartTime(time);
-  }
-
   function chooseVenue(v: string) {
-    const rooms = facilities.filter((f) => f.venue === v);
-    // only one room: nothing to choose, so skip the step
-    if (rooms.length === 1 && canBook(rules[rooms[0].id], profile?.member_type)) openRoom(rooms[0]);
-    else setVenue(v);
+    const open = kindsIn(v).filter((k) => !k.locked);
+    // one kind of space here: nothing to choose, straight to the form
+    if (open.length === 1) openKind(v, open[0].id);
+    else { setVenue(v); setKind(null); }
   }
 
   function goToStep(index: number) {
-    setFacility(null);
+    setKind(null);
+    setWizStep(0);
+    setWhenMode(null);
     if (index === 0) setVenue(null);
     setSuggestions(null);
     setPickedOffer(null);
   }
 
-  /** An offered slot was tapped: put it in the form (it may be another room or day). */
+  function goBack() {
+    if (kind && wizStep > 0) { setWizStep(wizStep - 1); setSuggestions(null); return; }
+    const open = venueKinds.filter((k) => !k.locked);
+    goToStep(kind && open.length > 1 ? 1 : 0);
+  }
+
+  /** An offered time was tapped: put it in the form (it may be another day). */
   function takeOffer(s: ScoredSlot, rank: number) {
-    const f = facilities.find((x) => x.id === s.facilityId);
-    if (!f || !facility || !offers) return;
+    if (!offers) return;
     setPickedOffer({ slot: s, rank, list: offers.slots, preferredHour: offers.preferredHour, peaks: offers.peaks });
-    if (f.id !== facility.id) {
-      setVenue(f.venue);
-      setFacility(f);
-      setEquipReq({});
-    }
+    const today = myDateKey();
+    setWhenMode(s.dateKey === today ? "today" : s.dateKey === addDays(today, 1) ? "tomorrow" : "date");
     setDate(s.dateKey);
     setStartTime(myTimeKey(s.start));
     setSuggestions(null);
@@ -542,13 +706,7 @@ export default function StudentDashboard() {
 
   function changeDate(d: string) {
     setDate(d);
-    setStartTime(nearestTime(timeOptions(rule, d, duration, new Date()), startTime));
-    setSuggestions(null);
-  }
-
-  function changeDuration(d: number) {
-    setDuration(d);
-    setStartTime(nearestTime(timeOptions(rule, date, d, new Date()), startTime));
+    setStartTime("");
     setSuggestions(null);
   }
 
@@ -566,7 +724,7 @@ export default function StudentDashboard() {
     if (bookingKey) return;
     setBookingKey(`${s.facilityId}-${s.start.getTime()}`);
     try {
-      await bookAt(s.start, s.end, s, rank);
+      await allocateAndBook(s.start, s.end, s, rank);
     } finally {
       setBookingKey(null);
     }
@@ -632,6 +790,20 @@ export default function StudentDashboard() {
     if (profile) await loadBookings(profile.id);
   }
 
+  /** "Can't make it": give the room back up to the check-in deadline. Never counts as a missed booking. */
+  async function release(r: Reservation) {
+    if (releasingId) return;
+    setReleasingId(r.id);
+    const { error } = await supabase.rpc("release_my_booking", { p_reservation: r.id });
+    setReleasingId(null);
+    if (error) {
+      toast.error(/release_my_booking/.test(error.message) ? "This needs a database update (upgrade-strikes.sql)." : error.message);
+      return;
+    }
+    toast.success("Booking released. It does not count as a missed booking.");
+    if (profile) await loadBookings(profile.id);
+  }
+
   const now = nowMs;
 
   // My bookings: anything still to come or running first (soonest first),
@@ -646,38 +818,34 @@ export default function StudentDashboard() {
   const upNext = activeBookings[0] && new Date(activeBookings[0].start_time).getTime() - now < 86_400_000
     ? activeBookings[0] : null;
 
-  // desktop only: upcoming bookings beside the place and room steps
-  const showRail = !facility && activeBookings.length > 0;
+  // desktop only: upcoming bookings beside the place and kind steps
+  const showRail = !kind && activeBookings.length > 0;
 
   const todayKey = myDateKey(new Date(now || 0));
-  const issues = issuesByFacility(openIssues);
-  const stepKey = !venue ? "venues" : !facility ? `venue:${venue}` : `facility:${facility.id}`;
-  const recentRooms = recentFacilityIds(myBookings)
-    .map((id) => facilities.find((f) => f.id === id))
-    .filter((f): f is Facility => !!f && canBook(rules[f.id], profile?.member_type));
-  const tomorrowKey = addDays(todayKey, 1);
-  const quickDays = [
-    { value: todayKey, label: "Today" },
-    ...(rule && rule.max_advance_days >= 1 ? [{ value: tomorrowKey, label: "Tomorrow" }] : []),
-  ];
-
-  const bookableRooms = sortedRooms.filter((f) => canBook(rules[f.id], profile?.member_type));
+  const stepKey = !venue ? "venues" : !kind ? `venue:${venue}` : `kind:${venue}|${kind}`;
+  // repeat an earlier request (place, kind, group, length), only where the student can still book
+  const recent = recentRequests(myBookings, facilities)
+    .filter((r) => kindsIn(r.venue).some((k) => k.id === r.categoryId && !k.locked));
 
   // ---------- suggestions offered up front ----------
   // Aim for the hour this student usually books; null until there is history.
   const usual = usualHour(myBookings);
-  const offerKey = facility && rule ? `${facility.id}|${date}|${duration}|${participants}` : "";
+  // once the student has said which day, ideas stick to that day
+  const ideasDay = whenMode ? date : null;
+  const offerKey = kind && formRule && wizStep === 2 ? `${kind}|${venue}|${date}|${duration}|${participants}|${ideasDay ?? "any"}` : "";
   useEffect(() => {
-    if (!offerKey || !facility) return;
+    const requested = bestFitRoom(kindRooms, participants);
+    if (!offerKey || !requested) return;
     let stale = false;
     // short wait so stepping the group size up and down is one lookup, not five
     const t = setTimeout(async () => {
-      const { ranked, peaks, out } = await findSlots(facility, date, duration, participants, usual, true);
+      const { ranked, peaks, out } = await findSlots(requested, date, duration, participants, usual, true);
       if (stale) return;
-      const slots = diversify(ranked, 3);
+      // the student sees times, not rooms: one card per time
+      const slots = spreadTimes(ideasDay ? ranked.filter((x) => x.dateKey === ideasDay) : ranked, 3);
       setOffers({ key: offerKey, slots, preferredHour: usual, peaks });
-      // once per room and day, not on every change of length or group size
-      const logKey = `${facility.id}|${date}`;
+      // once per kind and day, not on every change of length or group size
+      const logKey = `${kind}|${date}`;
       if (slots.length > 0 && offerLogged.current !== logKey) {
         offerLogged.current = logKey;
         logEvent("rec_offered", {
@@ -687,7 +855,7 @@ export default function StudentDashboard() {
       }
     }, 200);
     return () => { stale = true; clearTimeout(t); };
-    // findSlots reads the loaded rooms and rules, which do not change while a room is open
+    // findSlots reads the loaded rooms and rules, which do not change while a form is open
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [offerKey, usual]);
 
@@ -695,13 +863,17 @@ export default function StudentDashboard() {
   const bandit = isBanditState(storedBandit) ? storedBandit : null;
   const clashMode = !!suggestions?.length;
   const offersCurrent = offers?.key === offerKey;
-  const shownSlots = clashMode ? suggestions! : offers?.slots ?? [];
 
   // a new step or new suggestions must not open off screen (long lists on phones)
   useEffect(() => {
     const top = flowRef.current?.getBoundingClientRect().top;
     if (top !== undefined && top < 72) window.scrollBy(0, top - 80);
   }, [stepKey]);
+  // a picked time brings the room card into view (it sits under a long list of times)
+  const pickedKey = slotReady ? `${date}|${startTime}` : "";
+  useEffect(() => {
+    if (pickedKey) bookingCardRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [pickedKey]);
   const hasSuggestions = !!suggestions?.length;
   useEffect(() => {
     if (hasSuggestions) suggestionsRef.current?.scrollIntoView({ block: "nearest" });
@@ -730,6 +902,8 @@ export default function StudentDashboard() {
     const canExtend = running && !!b.checked_in_at;
     const endingSoon = canExtend && end.getTime() - now <= 10 * 60000;
     const released = b.status === "cancelled" && b.cancel_reason === "no_checkin";
+    // too late for a normal cancel, but the room can still be given back
+    const releasable = !(canCancel && cancelOpen) && canRelease(b, grace, new Date(now || 0));
     const faded = b.status === "cancelled" || b.status === "rejected" || ended;
     const reportable = canReport(b, now);
     const reports = myReports.filter((r) => r.reservation_id === b.id);
@@ -770,6 +944,8 @@ export default function StudentDashboard() {
               <Badge variant="secondary">Ended early - room empty</Badge>
             )}
             {b.no_show && !released && <Badge variant="destructive">No-show</Badge>}
+            {b.status === "cancelled" && b.cancel_reason === "released" && <Badge variant="outline">Released - not counted</Badge>}
+            {b.no_show && b.strike_cleared_at && <Badge variant="outline">Not counted - removed by staff</Badge>}
             {!!b.extended_mins && <Badge variant="outline">Extended +{b.extended_mins} min</Badge>}
             {b.booking_kind === "walk_in" && <Badge variant="outline">Booked at the desk</Badge>}
           </div>
@@ -823,9 +999,20 @@ export default function StudentDashboard() {
               +30 min
             </Button>
           )}
-          {canCancel && !cancelOpen && (
-            <span className="self-center text-[11px] text-muted-foreground">Too late to cancel ({noticeH} h notice)</span>
-          )}
+          {releasable && (confirmRelease === b.id ? (
+            <span className="animate-pop-in flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-muted-foreground">Give this room back? It won&apos;t count as a missed booking.</span>
+              <Button size="sm" variant="destructive" disabled={!!releasingId} onClick={() => { setConfirmRelease(null); release(b); }}>
+                {releasingId === b.id && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Yes, release it
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setConfirmRelease(null)}>Keep it</Button>
+            </span>
+          ) : (
+            <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => setConfirmRelease(b.id)}
+              title={canCancel ? `Too late for a normal cancel (${noticeH} h notice), but you can still give the room back` : "Give the room back before the check-in deadline"}>
+              Can&apos;t make it
+            </Button>
+          ))}
           {canCancel && cancelOpen && (confirmCancel === b.id ? (
             <span className="animate-pop-in flex items-center gap-1.5">
               <span className="text-xs text-muted-foreground">Cancel this booking?</span>
@@ -865,23 +1052,22 @@ export default function StudentDashboard() {
 
   const firstName = profile?.full_name.split(" ")[0];
   const stepTitle = !venue ? "Where do you want to book?"
-    : !facility ? `Which room in ${venue}?`
-    : `When do you need ${facility.name}?`;
+    : !kind ? `What do you need in ${venue}?`
+    : `Book a ${kindName.toLowerCase()} in ${venue}`;
   const stepHint = !venue ? "Pick a place to see what is free right now."
-    : !facility ? "Choose a room. You pick the time next."
-    : "Tap a suggested time, or pick your own below.";
+    : !kind ? "Pick the kind of space. We find you a free one."
+    : "Say when and how many. We pick the right room for you.";
 
   return (
     <AppShell
       title={firstName ? `Hi, ${firstName}` : "Welcome"}
-      subtitle="Book a campus room or court in three steps"
+      subtitle="Say what you need - we find the room"
       role="student"
       userName={profile?.full_name}
       focused
       wide="rail"
     >
-      {/* top-center: on phones a bottom toast covered the suggestion cards it was announcing */}
-      <Toaster richColors position="top-center" />
+      <AppToaster />
       {loading ? (
         <DashboardSkeleton />
       ) : (
@@ -899,6 +1085,19 @@ export default function StudentDashboard() {
               )}
             </TabsTrigger>
           </TabsList>
+
+          {(() => {
+            // missed bookings: a warning at 2, the limits at 3 (upgrade-strikes.sql)
+            const banner = strikeBanner(strikeStatus(strikeRows, new Date(now || 0)));
+            if (!banner || !now) return null;
+            return (
+              <div role="status" className={`animate-reveal flex items-start gap-2.5 rounded-xl border p-3 text-sm ${
+                banner.tone === "limited" ? "border-destructive/50 bg-destructive/5" : "border-amber-500/50 bg-amber-500/5"}`}>
+                <TriangleAlert className={`mt-0.5 h-4 w-4 shrink-0 ${banner.tone === "limited" ? "text-destructive" : "text-amber-600 dark:text-amber-400"}`} />
+                <p>{banner.text} <span className="text-muted-foreground">Missed bookings stop counting after {STRIKE_DAYS} days.</span></p>
+              </div>
+            );
+          })()}
 
           {/* big screens: bookings sit beside the place and room steps; the time step keeps the full width */}
           <TabsContent value="book" className={showRail ? "xl:grid xl:grid-cols-[minmax(0,1fr)_360px] xl:items-start xl:gap-6" : undefined}>
@@ -921,11 +1120,10 @@ export default function StudentDashboard() {
             <Card ref={flowRef} className="animate-reveal min-w-0">
               <CardHeader className="gap-3 pb-1">
                 <BookingSteps
-                  current={!venue ? 0 : !facility ? 1 : 2}
+                  current={!venue ? 0 : 1}
                   steps={[
                     { label: "Place", value: venue ?? undefined },
-                    { label: "Room", value: facility?.name },
-                    { label: "Time" },
+                    { label: "Details" },
                   ]}
                   onGo={goToStep}
                 />
@@ -936,7 +1134,7 @@ export default function StudentDashboard() {
                   </div>
                   {venue && (
                     <Button variant="outline" className="h-10 shrink-0 gap-2 border-primary/50 px-4 font-semibold text-primary hover:bg-accent hover:text-primary"
-                      onClick={() => goToStep(facility && venueFacilities.length > 1 ? 1 : 0)}>
+                      onClick={goBack}>
                       <ArrowLeft className="h-4 w-4" /> Back
                     </Button>
                   )}
@@ -969,15 +1167,18 @@ export default function StudentDashboard() {
                   {/* step 1: place */}
                   {!venue && (
                     <div className="space-y-4">
-                      {recentRooms.length > 0 && (
+                      {recent.length > 0 && (
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                             <History className="h-3.5 w-3.5" /> Book again
                           </span>
-                          {recentRooms.map((f) => (
-                            <button key={f.id} onClick={() => openRoom(f)}
+                          {recent.map((r) => (
+                            <button key={`${r.venue}|${r.categoryId}|${r.participants}|${r.duration}`}
+                              onClick={() => openKind(r.venue, r.categoryId, { participants: r.participants, duration: r.duration })}
                               className="rounded-full border bg-card px-3 py-1.5 text-xs font-medium transition-colors hover:border-primary hover:bg-muted">
-                              {f.name} <span className="font-normal text-muted-foreground">- {f.venue}</span>
+                              {r.categoryName} <span className="font-normal text-muted-foreground">
+                                - {r.venue} - {r.participants} {r.participants === 1 ? "person" : "people"} - {fmtDuration(r.duration)}
+                              </span>
                             </button>
                           ))}
                         </div>
@@ -998,7 +1199,7 @@ export default function StudentDashboard() {
                                   {Array.from(new Set(inVenue.map((f) => typeLabel(f.type)))).join(", ")}
                                 </p>
                                 <div className="pt-2">
-                                  <Badge variant={freeCount ? "secondary" : "destructive"}>
+                                  <Badge variant={freeCount ? "outline" : "destructive"} className={freeCount ? "border-available/40 bg-available/10 text-available-text" : undefined}>
                                     {freeCount ? `${freeCount} of ${inVenue.length} free now` : "All in use now"}
                                   </Badge>
                                 </div>
@@ -1010,43 +1211,36 @@ export default function StudentDashboard() {
                     </div>
                   )}
 
-                  {/* step 2: room */}
-                  {venue && !facility && (
+                  {/* step 2: what kind of space (only for places with more than one) */}
+                  {venue && !kind && (
                     <div className="space-y-4">
                       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                        {sortedRooms.map((f, i) => {
-                          const busy = busyNow.has(f.id);
-                          const r = rules[f.id];
-                          const locked = !canBook(r, profile?.member_type);
+                        {venueKinds.map((k, i) => {
+                          const free = k.rooms.filter((f) => !busyNow.has(f.id)).length;
+                          const r = rules[k.rooms[0].id];
                           return (
-                            <button key={f.id} disabled={locked} onClick={() => openRoom(f)} style={stagger(i)}
-                              title={locked ? accessMessage(f.name, r) : undefined}
+                            <button key={k.id} disabled={k.locked} onClick={() => openKind(venue, k.id)} style={stagger(i)}
+                              title={k.locked ? accessMessage(k.name, r) : undefined}
                               className={`animate-reveal stagger flex items-stretch overflow-hidden rounded-xl border bg-card text-left shadow-sm transition-all sm:flex-col ${
-                                locked ? "cursor-not-allowed opacity-60" : "hover:-translate-y-0.5 hover:border-primary hover:shadow-md"}`}>
-                              <div className={`w-24 shrink-0 bg-muted/40 sm:h-24 sm:w-full ${locked ? "grayscale" : ""}`}>
-                                <FacilityIso type={f.type} busy={busy} />
+                                k.locked ? "cursor-not-allowed opacity-60" : "hover:-translate-y-0.5 hover:border-primary hover:shadow-md"}`}>
+                              <div className={`w-24 shrink-0 bg-muted/40 sm:h-24 sm:w-full ${k.locked ? "grayscale" : ""}`}>
+                                <FacilityIso type={k.type} busy={free === 0} />
                               </div>
                               <div className="min-w-0 flex-1 p-3">
                                 <div className="flex items-start justify-between gap-2">
-                                  <h3 className="font-display font-semibold">{f.name}</h3>
-                                  {!locked && (
-                                    <Badge variant={busy ? "destructive" : "secondary"} className="shrink-0">
-                                      {busy ? "In use" : "Free now"}
+                                  <h3 className="font-display font-semibold">{k.name}</h3>
+                                  {!k.locked && (
+                                    <Badge variant={free ? "outline" : "destructive"} className={free ? "shrink-0 border-available/40 bg-available/10 text-available-text" : "shrink-0"}>
+                                      {free ? "Free now" : "All in use now"}
                                     </Badge>
                                   )}
                                 </div>
                                 <p className="pt-0.5 text-xs text-muted-foreground">
-                                  {mixedTypes ? `${typeLabel(f.type)} - ` : ""}up to {f.capacity} people{r ? ` - ${r.auto_approve ? "instant" : "needs approval"}` : ""}
+                                  For groups up to {maxCapacity(k.rooms)}
                                 </p>
-                                {locked && (
+                                {k.locked && (
                                   <p className="flex items-center gap-1 pt-1 text-xs font-medium">
                                     <Lock className="h-3 w-3" /> {accessLabel(r)}
-                                  </p>
-                                )}
-                                {issues[f.id] && (
-                                  <p className={`flex items-center gap-1 pt-1 text-xs font-medium ${issues[f.id].urgent ? "text-destructive" : "text-primary"}`}>
-                                    <TriangleAlert className="h-3 w-3 shrink-0" />
-                                    Known issue: {issues[f.id].categories.map((c) => REPORT_CATEGORIES[c].toLowerCase()).join(", ")}
                                   </p>
                                 )}
                               </div>
@@ -1054,30 +1248,10 @@ export default function StudentDashboard() {
                           );
                         })}
                       </div>
-                      {bookableRooms.length > 0 && (
-                        <section aria-label="Free times" className="space-y-3 pt-2">
-                          <div>
-                            <h3 className="font-display flex items-center gap-2 text-lg font-semibold">
-                              <CalendarDays className="h-5 w-5 text-primary" /> Free times today
-                            </h3>
-                            <p className="text-xs text-muted-foreground">Tap a green slot to book that room from then. Other days: pick a room first.</p>
-                          </div>
-                          <AvailabilityGrid
-                            rooms={bookableRooms.map((f) => ({
-                              id: f.id, name: f.name, sub: mixedTypes ? typeLabel(f.type) : undefined,
-                              rule: rules[f.id], duration: clampDuration(duration, rules[f.id]),
-                            }))}
-                            date={todayKey}
-                            openHour={venueHours.open}
-                            closeHour={venueHours.close}
-                            nowMs={nowMs}
-                            onPick={pickFromGrid}
-                          />
-                        </section>
-                      )}
                       <Disclosure title="See when it is usually busy" icon={<BarChart3 className="h-4 w-4 text-primary" />}>
                         <PopularTimes
                           key={venue}
+                          combined
                           rooms={venueFacilities.map((f) => ({ id: f.id, name: f.name }))}
                           openHour={venueHours.open}
                           closeHour={venueHours.close}
@@ -1086,191 +1260,319 @@ export default function StudentDashboard() {
                     </div>
                   )}
 
-                  {/* step 3: time. Choices come from the room's rules, so most mistakes cannot be made. */}
-                  {facility && (
-                    <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
-                      <div className="space-y-4">
-                        {issues[facility.id] && (
-                          <p className={`flex items-center gap-1.5 rounded-lg border p-2.5 text-xs font-medium ${issues[facility.id].urgent ? "border-destructive/40 text-destructive" : "text-primary"}`}>
-                            <TriangleAlert className="h-3.5 w-3.5 shrink-0" />
-                            Known issue: {issues[facility.id].categories.map((c) => REPORT_CATEGORIES[c].toLowerCase()).join(", ")}
-                          </p>
-                        )}
-                        <div ref={suggestionsRef}>
-                          <SlotSuggestions
-                            mode={clashMode ? "clash" : "offer"}
-                            slots={shownSlots}
-                            loading={!clashMode && !offersCurrent}
-                            requestedFacilityId={facility.id}
-                            requestedDate={date}
-                            bandit={bandit}
-                            preferredHour={clashMode ? suggestCtx?.preferredHour ?? null : offers?.preferredHour ?? null}
-                            selectedKey={slotReady ? `${facility.id}-${myAt(date, startTime).getTime()}` : null}
-                            bookingKey={bookingKey}
-                            onPick={clashMode ? bookSuggestion : takeOffer}
-                          />
-                        </div>
-                        <div className="space-y-1.5">
-                          <p className="text-sm font-medium">Day</p>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <ChoiceChips label="Day" value={date} onChange={changeDate} options={quickDays} />
-                            <Input type="date" aria-label="Date" value={date}
-                              min={todayKey}
-                              max={rule ? addDays(todayKey, rule.max_advance_days) : undefined}
-                              className={`h-9 w-auto ${quickDays.some((d) => d.value === date) ? "text-muted-foreground" : "border-primary"}`}
-                              onChange={(e) => { if (e.target.value) changeDate(e.target.value); }} />
-                          </div>
-                        </div>
-                        <div className="space-y-1.5">
-                          <p className="text-sm font-medium">How long</p>
-                          {durations.length <= 6 ? (
-                            <ChoiceChips label="How long" value={duration} onChange={changeDuration}
-                              options={durations.map((d) => ({ value: d, label: fmtDuration(d) }))} />
-                          ) : (
-                            <Select value={String(duration)} onValueChange={(v) => changeDuration(Number(v))}>
-                              <SelectTrigger aria-label="How long" className="w-44"><SelectValue /></SelectTrigger>
-                              <SelectContent>
-                                {durations.map((d) => <SelectItem key={d} value={String(d)}>{fmtDuration(d)}</SelectItem>)}
-                              </SelectContent>
-                            </Select>
-                          )}
-                        </div>
-                        <div className="space-y-1.5">
-                          <p className="text-sm font-medium">
-                            Start time{" "}
-                            <span className="font-normal text-muted-foreground">
-                              {slotReady ? `- ${fmtTime(myAt(date, startTime))}` : "- tap a free slot"}
-                            </span>
-                          </p>
-                          <AvailabilityGrid
-                            rooms={[{ id: facility.id, name: facility.name, rule, duration }]}
-                            date={date}
-                            openHour={roomHours.open}
-                            closeHour={roomHours.close}
-                            nowMs={nowMs}
-                            size="lg"
-                            selected={slotReady ? { facilityId: facility.id, time: startTime, duration } : null}
-                            onPick={(_, t) => { setStartTime(t); setSuggestions(null); }}
-                            refreshKey={suggestions}
-                            suggested={shownSlots
-                              .filter((x) => x.facilityId === facility.id && x.dateKey === date)
-                              .map((x) => ({ facilityId: x.facilityId, time: myTimeKey(x.start) }))}
-                            pickTaken
-                          />
-                          {starts.length === 0 && (
-                            <p className="text-sm text-muted-foreground">No times left that day - try another day.</p>
-                          )}
-                        </div>
-                        <div className="space-y-1.5">
-                          <p className="text-sm font-medium">
-                            People <span className="font-normal text-muted-foreground">(max {facility.capacity})</span>
-                          </p>
-                          <div className="flex items-center gap-1.5">
-                            <Button variant="outline" size="sm" className="h-9 w-9 p-0" aria-label="One person fewer" disabled={participants <= 1}
-                              onClick={() => { setParticipants(Math.max(1, participants - 1)); setSuggestions(null); }}>-</Button>
-                            <Input type="number" aria-label="People joining" min={1} max={facility.capacity} value={participants}
-                              className="h-9 w-16 text-center"
-                              onChange={(e) => { setParticipants(Math.max(1, Number(e.target.value) || 1)); setSuggestions(null); }} />
-                            <Button variant="outline" size="sm" className="h-9 w-9 p-0" aria-label="One person more" disabled={participants >= facility.capacity}
-                              onClick={() => { setParticipants(participants + 1); setSuggestions(null); }}>+</Button>
-                          </div>
-                        </div>
-
-                        <div className="space-y-2 pt-1">
-                          <Disclosure
-                            title={facilityEquipment.length > 0 ? "Add a purpose or equipment" : "Add a purpose"}
-                            hint={equipCount > 0 ? `${equipCount} item${equipCount === 1 ? "" : "s"}` : "Optional"}
-                            icon={<PackagePlus className="h-4 w-4 text-primary" />}>
-                            <div className="space-y-3">
-                              <div className="space-y-1.5">
-                                <p className="text-xs font-medium">Purpose</p>
-                                <Input aria-label="Purpose" placeholder="e.g. group assignment discussion" value={purpose}
-                                  onChange={(e) => setPurpose(e.target.value)} />
-                              </div>
-                              {facilityEquipment.length > 0 && (
-                                <div className="space-y-1.5">
-                                  <p className="text-xs font-medium">
-                                    Equipment <span className="font-normal text-muted-foreground">(checked against stock when you book)</span>
-                                  </p>
-                                  {facilityEquipment.map((e) => {
-                                    const q = equipReq[e.id] ?? 0;
-                                    return (
-                                      <div key={e.id} className="flex items-center justify-between gap-2 rounded-lg bg-muted/40 px-3 py-2">
-                                        <div>
-                                          <p className="text-sm font-medium">{e.name}</p>
-                                          <p className="text-xs text-muted-foreground">{e.total_qty} in stock</p>
-                                        </div>
-                                        <div className="flex items-center gap-1.5">
-                                          <Button size="sm" variant="outline" className="h-8 w-8 p-0" disabled={q === 0} aria-label={`One ${e.name} fewer`}
-                                            onClick={() => setEquipReq({ ...equipReq, [e.id]: q - 1 })}>-</Button>
-                                          <span className={`w-5 text-center text-sm ${q ? "font-semibold text-primary" : ""}`}>{q}</span>
-                                          <Button size="sm" variant="outline" className="h-8 w-8 p-0" disabled={q >= e.total_qty} aria-label={`One ${e.name} more`}
-                                            onClick={() => setEquipReq({ ...equipReq, [e.id]: q + 1 })}>+</Button>
-                                        </div>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
+                  {/* the step-by-step form (option C): one question at a time, big answers.
+                      The room is picked for the student when they book. */}
+                  {venue && kind && (
+                    <div className={`grid items-start gap-5 ${wizStep === 2 ? "lg:grid-cols-[minmax(0,1fr)_280px]" : ""}`}>
+                      <div className="min-w-0 space-y-4">
+                        <div className="space-y-3">
+                          <WizardProgress step={wizStep} total={3} />
+                          {wizStep > 0 && (
+                            <div className="flex flex-wrap gap-1.5" aria-label="Your answers so far">
+                              <AnswerChip icon={<Users2 />} onClick={() => setWizStep(0)} label={`${participants} ${participants === 1 ? "person" : "people"}, change`}>
+                                {participants === 1 ? "Just me" : `${participants} people`}
+                              </AnswerChip>
+                              {wizStep > 1 && (
+                                <AnswerChip icon={<Clock />} onClick={() => setWizStep(1)} label={`${fmtDuration(duration)}, change`}>
+                                  {fmtDuration(duration)}
+                                </AnswerChip>
                               )}
                             </div>
-                          </Disclosure>
-                          <Disclosure title="See when this room is usually busy" icon={<BarChart3 className="h-4 w-4 text-primary" />}>
-                            <PopularTimes
-                              key={facility.id}
-                              rooms={[{ id: facility.id, name: facility.name }]}
-                              openHour={roomHours.open}
-                              closeHour={roomHours.close}
-                            />
-                          </Disclosure>
+                          )}
+                        </div>
+
+                        <div key={wizStep} className="animate-step-in space-y-4">
+                        {wizStep === 0 && (
+                          <div className="space-y-4">
+                            <div>
+                              <h3 className="font-display text-2xl font-semibold sm:text-3xl">How many of you?</h3>
+                              <p className="pt-1 text-sm text-muted-foreground">
+                                {kindName}s here fit up to {maxPeople}.
+                              </p>
+                            </div>
+                            <div role="group" aria-label="How many people" className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                              {peopleChoices(maxPeople).map((c) => (
+                                <BigChoice key={c.value} selected={peoplePicked && participants === c.value} onClick={() => choosePeople(c.value)}
+                                  label={c.value === 1 ? "Just me" : `${c.label} people`}
+                                  icon={c.value === 1 ? <User className="h-4.5 w-4.5" /> : c.value <= 3 ? <Users2 className="h-4.5 w-4.5" /> : <UsersRound className="h-4.5 w-4.5" />}>
+                                  <span className={c.value === 1 ? "" : "font-display text-xl"}>{c.label}</span>
+                                </BigChoice>
+                              ))}
+                            </div>
+                            {maxPeople > 8 && (
+                              <div className="flex flex-wrap items-center gap-2 pt-1 text-sm">
+                                <span className="text-muted-foreground">Exact number</span>
+                                <Button variant="outline" size="sm" className="h-9 w-9 p-0" aria-label="One person fewer" disabled={participants <= 1}
+                                  onClick={() => choosePeople(participants - 1, false)}>-</Button>
+                                <Input type="number" aria-label="People joining" min={1} max={maxPeople} value={participants}
+                                  className="h-9 w-16 text-center"
+                                  onChange={(e) => choosePeople(Number(e.target.value) || 1, false)} />
+                                <Button variant="outline" size="sm" className="h-9 w-9 p-0" aria-label="One person more" disabled={participants >= maxPeople}
+                                  onClick={() => choosePeople(participants + 1, false)}>+</Button>
+                                <Button size="sm" className="ml-1 gap-1" onClick={() => setWizStep(1)}>
+                                  Next <ArrowRight className="h-4 w-4" />
+                                </Button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {wizStep === 1 && (
+                          <div className="space-y-4">
+                            <h3 className="font-display text-2xl font-semibold sm:text-3xl">How long?</h3>
+                            <div role="group" aria-label="How long" className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                              {durations.map((d) => {
+                                const on = lengthPicked && duration === d;
+                                return (
+                                  <BigChoice key={d} selected={on} onClick={() => chooseLength(d)}
+                                    footer={
+                                      <span className="mt-1 h-1.5 w-3/4 overflow-hidden rounded-full bg-muted" aria-hidden>
+                                        <span className={`block h-full rounded-full ${on ? "bg-primary" : "bg-muted-foreground/50"}`}
+                                          style={{ width: `${Math.round((d / durations[durations.length - 1]) * 100)}%` }} />
+                                      </span>
+                                    }>
+                                    <span className="font-display text-xl">{fmtDuration(d)}</span>
+                                  </BigChoice>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {wizStep === 2 && (
+                          <div className="space-y-4">
+                            <div className="space-y-4">
+                              <h3 className="font-display text-2xl font-semibold sm:text-3xl">When?</h3>
+                              <div role="group" aria-label="When" className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                                <BigChoice selected={whenMode === "soonest"} disabled={!soonest} onClick={() => chooseWhen("soonest")}
+                                  icon={<Zap className="h-4.5 w-4.5" />}
+                                  sub={soonest ? fmtTime(myAt(todayKeyNow, soonest)) : busyFor(todayKeyNow) ? "Nothing left today" : "Checking..."}>
+                                  Soonest
+                                </BigChoice>
+                                <BigChoice selected={whenMode === "today"} onClick={() => chooseWhen("today")} icon={<Sun className="h-4.5 w-4.5" />}
+                                  disabled={timeOptions(formRule, todayKeyNow, duration, clock).length === 0}>
+                                  Later today
+                                </BigChoice>
+                                <BigChoice selected={whenMode === "tomorrow"} onClick={() => chooseWhen("tomorrow")} icon={<Sunrise className="h-4.5 w-4.5" />}
+                                  disabled={!formRule || formRule.max_advance_days < 1}>
+                                  Tomorrow
+                                </BigChoice>
+                                <BigChoice selected={whenMode === "date"} onClick={() => chooseWhen("date")} icon={<CalendarDays className="h-4.5 w-4.5" />}
+                                  sub={whenMode === "date" ? fmtDay(date) : undefined}>
+                                  Pick a date
+                                </BigChoice>
+                              </div>
+                            </div>
+
+                            {whenMode === "date" && (
+                              <div className="animate-field-in flex items-center gap-2">
+                                <Input type="date" aria-label="Date" value={date}
+                                  min={todayKey}
+                                  max={formRule ? addDays(todayKey, formRule.max_advance_days) : undefined}
+                                  className="h-10 w-auto"
+                                  onChange={(e) => { if (e.target.value) changeDate(e.target.value); }} />
+                              </div>
+                            )}
+
+                            {whenMode && whenMode !== "soonest" && (
+                              <section aria-label="Start time" className="animate-field-in space-y-4 rounded-2xl border bg-muted/20 p-4">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <p className="font-display text-lg font-semibold">Pick a start time</p>
+                                  <ul className="flex items-center gap-3 text-[11px] text-muted-foreground" aria-label="Key">
+                                    <li className="flex items-center gap-1.5"><Meter free={3} />Plenty free</li>
+                                    <li className="flex items-center gap-1.5"><Meter free={1} />Last one</li>
+                                    <li className="line-through">Full</li>
+                                  </ul>
+                                </div>
+                                {starts.length === 0 ? (
+                                  <p className="text-sm text-muted-foreground">No times left that day - try another day.</p>
+                                ) : timeGroups(starts).map((g) => g.part === "Early hours" && !showEarly && !g.times.includes(startTime) ? (
+                                  <button key={g.part} type="button" onClick={() => setShowEarly(true)}
+                                    className="text-xs font-medium text-primary hover:underline">
+                                    Show early hours ({fmtTime(myAt(date, g.times[0]))} - {fmtTime(myAt(date, g.times[g.times.length - 1]))})
+                                  </button>
+                                ) : (
+                                  <div key={g.part} className="space-y-2">
+                                    <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                                      {PART_ICON[g.part]} {g.part}
+                                    </p>
+                                    <div className={`grid grid-cols-3 gap-2 sm:grid-cols-4 xl:grid-cols-6 ${busyForDay ? "" : "opacity-60"}`} aria-busy={!busyForDay}>
+                                      {g.times.map((t) => {
+                                        const free = roomsAt(t)?.length ?? null;
+                                        const level = free === null ? null : freeLevel(free);
+                                        const on = t === startTime;
+                                        const label = fmtTime(myAt(date, t));
+                                        return (
+                                          <button key={t} type="button" aria-pressed={on}
+                                            aria-label={level === "full" ? `${label}, full` : level === "last" ? `${label}, last room` : label}
+                                            onClick={() => { setStartTime(t); setSuggestions(null); }}
+                                            className={`flex h-12 flex-col items-center justify-center gap-1 rounded-full border text-sm font-medium transition-all ${
+                                              on ? "border-primary bg-primary text-primary-foreground shadow-sm"
+                                                : level === "full" ? "border-dashed bg-transparent text-muted-foreground line-through hover:bg-muted"
+                                                : "bg-card hover:-translate-y-0.5 hover:border-primary/60 hover:shadow-sm"}`}>
+                                            {label}
+                                            {free !== null && level !== "full" && <Meter free={free} inverted={on} />}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                ))}
+                              </section>
+                            )}
+
+                            {clashMode && (
+                              <div ref={suggestionsRef}>
+                                <SlotSuggestions
+                                  mode="clash"
+                                  slots={suggestions ?? []}
+                                  requestedFacilityId={bestFitRoom(kindRooms, participants)?.id ?? ""}
+                                  requestedDate={date}
+                                  bandit={bandit}
+                                  preferredHour={suggestCtx?.preferredHour ?? null}
+                                  bookingKey={bookingKey}
+                                  onPick={bookSuggestion}
+                                  timesOnly
+                                  askedTime={startTime}
+                                />
+                              </div>
+                            )}
+
+                            {slotReady && (
+                              <section ref={bookingCardRef} aria-label="Your booking"
+                                className="animate-field-in scroll-mt-24 overflow-hidden rounded-2xl border bg-card shadow-md">
+                                {/* ticket head: the room */}
+                                <div className={`flex items-center gap-3 px-4 py-3.5 ${preview ? "bg-accent text-accent-foreground" : "bg-muted/50"}`} aria-live="polite">
+                                  <span className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${preview ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}>
+                                    <DoorOpen className="h-6 w-6" aria-hidden />
+                                  </span>
+                                  <div className="min-w-0">
+                                    {preview ? (
+                                      <>
+                                        <p className="font-display text-xl font-semibold leading-tight">{preview.name}</p>
+                                        <p className="text-xs">{venue} - picked for you</p>
+                                      </>
+                                    ) : fullAtPick ? (
+                                      <>
+                                        <p className="font-display text-xl font-semibold leading-tight">Nothing free then</p>
+                                        <p className="text-xs text-muted-foreground">Every {kindName.toLowerCase()} for {participants} is taken.</p>
+                                      </>
+                                    ) : (
+                                      <p className="text-sm text-muted-foreground">Finding your room...</p>
+                                    )}
+                                  </div>
+                                </div>
+                                {/* tear line */}
+                                <div className="relative" aria-hidden>
+                                  <div className="border-t-2 border-dashed" />
+                                  <span className="absolute -left-2.5 -top-2.5 h-5 w-5 rounded-full border bg-card" />
+                                  <span className="absolute -right-2.5 -top-2.5 h-5 w-5 rounded-full border bg-card" />
+                                </div>
+                                <div className="space-y-4 px-4 pb-4 pt-3.5">
+                                  <dl className="grid grid-cols-3 gap-2 text-sm">
+                                    <div>
+                                      <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">Day</dt>
+                                      <dd className="font-semibold">{capitalise(fmtRelativeDay(date, new Date(now || 0)))}</dd>
+                                    </div>
+                                    <div>
+                                      <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">Time</dt>
+                                      <dd className="font-semibold">{fmtTime(myAt(date, startTime))} - {fmtTime(new Date(myAt(date, startTime).getTime() + duration * 60000))}</dd>
+                                    </div>
+                                    <div>
+                                      <dt className="text-[11px] uppercase tracking-wide text-muted-foreground">Seats</dt>
+                                      <dd className="font-semibold">{preview ? `${participants} of ${preview.capacity}` : participants}</dd>
+                                    </div>
+                                  </dl>
+                                  {preview && (
+                                    <div className="h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
+                                      <div className="h-full rounded-full bg-available transition-all duration-500" style={{ width: `${Math.round(Math.min(1, participants / preview.capacity) * 100)}%` }} />
+                                    </div>
+                                  )}
+                                  <Disclosure
+                                    title={facilityEquipment.length > 0 ? "Add a purpose or equipment" : "Add a purpose"}
+                                    hint={equipCount > 0 ? `${equipCount} item${equipCount === 1 ? "" : "s"}` : "Optional"}
+                                    icon={<PackagePlus className="h-4 w-4 text-primary" />}>
+                                    <div className="space-y-3">
+                                      <div className="space-y-1.5">
+                                        <p className="text-xs font-medium">Purpose</p>
+                                        <Input aria-label="Purpose" placeholder="Group assignment discussion" value={purpose}
+                                          onChange={(e) => setPurpose(e.target.value)} />
+                                      </div>
+                                      {facilityEquipment.length > 0 && (
+                                        <div className="space-y-1.5">
+                                          <p className="text-xs font-medium">
+                                            Equipment <span className="font-normal text-muted-foreground">(checked against stock when you book)</span>
+                                          </p>
+                                          {facilityEquipment.map((e) => {
+                                            const q = equipReq[e.id] ?? 0;
+                                            return (
+                                              <div key={e.id} className="flex items-center justify-between gap-2 rounded-lg bg-muted/40 px-3 py-2">
+                                                <div>
+                                                  <p className="text-sm font-medium">{e.name}</p>
+                                                  <p className="text-xs text-muted-foreground">{e.total_qty} in stock</p>
+                                                </div>
+                                                <div className="flex items-center gap-1.5">
+                                                  <Button size="sm" variant="outline" className="h-8 w-8 p-0" disabled={q === 0} aria-label={`One ${e.name} fewer`}
+                                                    onClick={() => setEquipReq({ ...equipReq, [e.id]: q - 1 })}>-</Button>
+                                                  <span className={`w-5 text-center text-sm ${q ? "font-semibold text-primary" : ""}`}>{q}</span>
+                                                  <Button size="sm" variant="outline" className="h-8 w-8 p-0" disabled={q >= e.total_qty} aria-label={`One ${e.name} more`}
+                                                    onClick={() => setEquipReq({ ...equipReq, [e.id]: q + 1 })}>+</Button>
+                                                </div>
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </Disclosure>
+                                  <Button className="h-12 w-full gap-2 rounded-xl text-base" size="lg" onClick={checkAndBook} disabled={checking}
+                                    variant={fullAtPick || clashMode ? "outline" : "default"}>
+                                    {checking ? (
+                                      <><Loader2 className="h-4 w-4 animate-spin" /> Booking...</>
+                                    ) : fullAtPick ? "Show the closest free times"
+                                      : <><CheckCircle2 className="h-5 w-5" /> {(previewRule ? previewRule.auto_approve : allAuto) ? "Book it" : "Request it"}</>}
+                                  </Button>
+                                  <div className="space-y-0.5 text-center text-xs text-muted-foreground">
+                                    <p>{previewRule
+                                      ? previewRule.auto_approve ? "Confirmed straight away." : "Staff approve this first - you'll be notified."
+                                      : allAuto ? "Confirmed straight away."
+                                      : noneAuto ? "Staff approve this first - you'll be notified."
+                                      : "Some rooms need staff approval - you'll see which when you book."}
+                                      {shownRule && ` ${shownRule.cancellation_hours > 0 ? `Cancel up to ${shownRule.cancellation_hours} h before.` : "Cancel any time before it starts."}`}</p>
+                                    {(accessLabel(shownRule) || limitsLabel(shownRule)) && (
+                                      <p>{[accessLabel(shownRule), limitsLabel(shownRule) && `Fair use: ${limitsLabel(shownRule)}`].filter(Boolean).join(" - ")}</p>
+                                    )}
+                                  </div>
+                                </div>
+                              </section>
+                            )}
+                          </div>
+                        )}
                         </div>
                       </div>
 
-                      {/* review, then the one primary action */}
-                      <aside aria-label="Your booking" className="space-y-3 lg:sticky lg:top-20">
-                        <div className="space-y-3 rounded-xl border bg-muted/30 p-4">
-                          <div>
-                            <p className="font-display text-lg font-semibold leading-tight">{facility.name}</p>
-                            <p className="text-xs text-muted-foreground">{typeLabel(facility.type)} - {facility.venue}</p>
-                          </div>
-                          <ul className="space-y-1.5 text-sm">
-                            <li className="flex items-center gap-2">
-                              <CalendarDays className="h-4 w-4 shrink-0 text-muted-foreground" />
-                              {capitalise(fmtRelativeDay(date, new Date(now || 0)))}
-                              {date <= addDays(todayKey, 1) && <span className="text-muted-foreground">{fmtDay(date)}</span>}
-                            </li>
-                            <li className="flex items-center gap-2">
-                              <Clock className="h-4 w-4 shrink-0 text-muted-foreground" />
-                              {slotReady
-                                ? `${fmtTime(myAt(date, startTime))} - ${fmtTime(new Date(myAt(date, startTime).getTime() + duration * 60000))}`
-                                : <span className="text-muted-foreground">Pick a time</span>}
-                            </li>
-                            <li className="flex items-center gap-2">
-                              <Users2 className="h-4 w-4 shrink-0 text-muted-foreground" />
-                              {participants} {participants === 1 ? "person" : "people"}
-                            </li>
-                            {equipCount > 0 && (
-                              <li className="flex items-center gap-2">
-                                <PackagePlus className="h-4 w-4 shrink-0 text-muted-foreground" />
-                                {equipCount} equipment item{equipCount === 1 ? "" : "s"}
-                              </li>
-                            )}
-                          </ul>
-                          <Button className="w-full gap-2" size="lg" onClick={checkAndBook} disabled={checking || !slotReady}
-                            variant={suggestions?.length ? "outline" : "default"}>
-                            {checking ? (
-                              <><Loader2 className="h-4 w-4 animate-spin" /> Checking availability...</>
-                            ) : rule?.auto_approve ? "Book this time" : "Request this time"}
-                          </Button>
-                          <div className="space-y-1 text-xs text-muted-foreground">
-                            <p>{rule?.auto_approve ? "Confirmed straight away." : "Staff approve this first - you will be notified."}</p>
-                            {rule && <p>{rule.cancellation_hours > 0 ? `You can cancel up to ${rule.cancellation_hours} h before.` : "You can cancel any time before it starts."}</p>}
-                            {(accessLabel(rule) || limitsLabel(rule)) && (
-                              <p>{[accessLabel(rule), limitsLabel(rule) && `Fair use: ${limitsLabel(rule)}`].filter(Boolean).join(" - ")}</p>
-                            )}
-                          </div>
-                        </div>
-
-                      </aside>
+                      {/* optional ideas from the recommender, beside the "When?" step only */}
+                      {wizStep === 2 && (
+                        <aside className="space-y-3 lg:sticky lg:top-20">
+                          <IdeasPanel
+                            slots={offersCurrent ? offers?.slots ?? [] : []}
+                            loading={!offersCurrent}
+                            bandit={bandit}
+                            preferredHour={offers?.preferredHour ?? null}
+                            selectedMs={slotReady ? myAt(date, startTime).getTime() : null}
+                            onPick={takeOffer}
+                          />
+                          <Disclosure title="See when it is usually busy" icon={<BarChart3 className="h-4 w-4 text-primary" />}>
+                            <PopularTimes
+                              key={`${venue}|${kind}`}
+                              combined
+                              rooms={kindRooms.map((f) => ({ id: f.id, name: f.name }))}
+                              openHour={kindHours.open}
+                              closeHour={kindHours.close}
+                            />
+                          </Disclosure>
+                        </aside>
+                      )}
                     </div>
                   )}
                 </div>

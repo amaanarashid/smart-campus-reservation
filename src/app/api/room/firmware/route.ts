@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomBytes } from "node:crypto";
 import { config, requireAdmin } from "@/lib/room-server";
-import { checkConfig, isBoard, parseConfig } from "@/lib/room-config";
+import { checkConfig, isBoard, isSim, parseConfig } from "@/lib/room-config";
 import { LINK_TTL_S, linkKey, makeLink } from "@/lib/firmware-link";
 import { connectRoom } from "@/lib/firmware-build";
 
@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
   let body: { facility_id?: string; board?: unknown; config?: unknown };
   try { body = await req.json(); } catch { return json({ ok: false, error: "Invalid JSON." }, 400); }
   if (!body.facility_id) return json({ ok: false, error: "Pick a room first." }, 400);
-  if (!isBoard(body.board) || body.board === "wokwi-door") return json({ ok: false, error: "Pick the board." }, 400);
+  if (!isBoard(body.board) || isSim(body.board)) return json({ ok: false, error: "Pick the board." }, 400);
   const board = body.board;
   const setup = parseConfig(body.config);
   if (!setup) return json({ ok: false, error: "Bad room setup." }, 400);

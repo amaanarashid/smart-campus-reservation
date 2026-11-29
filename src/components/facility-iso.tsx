@@ -11,8 +11,59 @@
  * Pure inline SVG - no assets, instant load, theme-aware.
  */
 
+import { useId } from "react";
 import { resolveScene } from "@/lib/scene";
 export { resolveScene };
+
+/**
+ * What a room's smart device last reported. Only the meeting-room scene
+ * draws it (the only type with real hardware so far); other scenes ignore it.
+ * null / undefined = no such part, nothing drawn.
+ */
+export interface IsoLive { people?: boolean | null; lights?: boolean | null; ac?: boolean | null }
+
+/** Warm light pooled on the floor. */
+function LightGlow() {
+  const id = useId();
+  return (
+    <g className="iso-fade">
+      <defs>
+        <radialGradient id={id} cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#fde68a" stopOpacity="0.85" />
+          <stop offset="100%" stopColor="#fde68a" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      <ellipse cx="100" cy="76" rx="78" ry="38" fill={`url(#${id})`} />
+    </g>
+  );
+}
+
+/** Wall unit on the left wall; cold air drifting out of it when it runs. */
+function AirCon({ on }: { on: boolean }) {
+  return (
+    <g>
+      <polygon points="74,19 44,34 44,41 74,26" fill="#fafaf9" stroke="#a8a29e" strokeWidth="0.8" />
+      <line x1="72" y1="25" x2="46" y2="38" stroke="#a8a29e" strokeWidth="0.6" />
+      <circle cx="70" cy="23" r="1" fill={on ? "#38bdf8" : "#a8a29e"} />
+      {on && [0, 1, 2].map((i) => (
+        <path key={i} d={`M${66 - i * 9},${30 + i * 4.5} q3,5 0,10`} fill="none" stroke="#7dd3fc" strokeWidth="1.4" strokeLinecap="round">
+          <animateTransform attributeName="transform" type="translate" values="0,0;4,7" dur="1.8s" begin={`${i * 0.5}s`} repeatCount="indefinite" />
+          <animate attributeName="opacity" values="0;1;0" dur="1.8s" begin={`${i * 0.5}s`} repeatCount="indefinite" />
+        </path>
+      ))}
+    </g>
+  );
+}
+
+/** A seated person: body over the chair, head on top. */
+function Person({ x, y, color }: { x: number; y: number; color: string }) {
+  return (
+    <g className="iso-fade">
+      <ellipse cx={x} cy={y - 5} rx="4.6" ry="6" fill={color} />
+      <circle cx={x} cy={y - 13.5} r="3.3" fill="#fcd9b6" />
+    </g>
+  );
+}
 
 /** Floor slab and status dot shared by every scene. */
 function Base({ busy, children }: { busy: boolean; children: React.ReactNode }) {
@@ -35,9 +86,12 @@ function Base({ busy, children }: { busy: boolean; children: React.ReactNode }) 
 export default function FacilityIso({
   type,
   busy,
+  live,
 }: {
   type: string;
   busy: boolean;
+  /** live readings from the room's device (room scene only) */
+  live?: IsoLive;
 }) {
   const scene = resolveScene(type);
 
@@ -51,6 +105,8 @@ export default function FacilityIso({
         <Base busy={busy}>
           <polygon points="100,30 10,75 10,45 100,0" fill={wall} />
           <polygon points="100,30 190,75 190,45 100,0" fill={wallDark} />
+          {live?.lights && <LightGlow />}
+          {live && live.ac !== null && live.ac !== undefined && <AirCon on={live.ac} />}
           <polygon points="100,55 140,75 100,95 60,75" fill="#a16207" />
           <polygon points="60,75 100,95 100,102 60,82" fill="#854d0e" />
           <polygon points="140,75 100,95 100,102 140,82" fill="#713f12" />
@@ -59,6 +115,11 @@ export default function FacilityIso({
           ))}
           <polygon points="120,12 158,31 158,49 120,30" fill="#1c1917" />
           <polygon points="123,16 154,32 154,45 123,29" fill={busy ? "#7f1d1d" : "#166534"} />
+          {/* two figures = "people inside"; the sensor says occupied, not how many */}
+          {live?.people && <>
+            <Person x={74} y={51} color="#2563eb" />
+            <Person x={126} y={99} color="#dc2626" />
+          </>}
         </Base>
       );
 

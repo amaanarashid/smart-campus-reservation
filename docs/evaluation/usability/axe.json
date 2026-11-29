@@ -1,5 +1,5 @@
 {
-  "generated": "2026-11-06T18:58:22.716Z",
+  "generated": "2026-11-28T14:30:21.769Z",
   "standard": "WCAG 2.1 A + AA (axe-core)",
   "results": [
     {
@@ -7,7 +7,7 @@
       "variant": "desktop-light",
       "url": "/login",
       "error": null,
-      "ms": 2580,
+      "ms": 2191,
       "violations": []
     },
     {
@@ -15,7 +15,7 @@
       "variant": "desktop-dark",
       "url": "/login",
       "error": null,
-      "ms": 2341,
+      "ms": 2046,
       "violations": []
     },
     {
@@ -23,7 +23,7 @@
       "variant": "phone-light",
       "url": "/login",
       "error": null,
-      "ms": 2130,
+      "ms": 2026,
       "violations": []
     },
     {
@@ -31,7 +31,7 @@
       "variant": "desktop-light",
       "url": "/student",
       "error": null,
-      "ms": 2418,
+      "ms": 2588,
       "violations": []
     },
     {
@@ -39,7 +39,7 @@
       "variant": "desktop-dark",
       "url": "/student",
       "error": null,
-      "ms": 2418,
+      "ms": 2362,
       "violations": []
     },
     {
@@ -47,7 +47,7 @@
       "variant": "phone-light",
       "url": "/student",
       "error": null,
-      "ms": 2385,
+      "ms": 2332,
       "violations": []
     },
     {
@@ -55,7 +55,7 @@
       "variant": "desktop-light",
       "url": "/student",
       "error": null,
-      "ms": 3354,
+      "ms": 3323,
       "violations": []
     },
     {
@@ -63,7 +63,7 @@
       "variant": "desktop-dark",
       "url": "/student",
       "error": null,
-      "ms": 3332,
+      "ms": 3145,
       "violations": []
     },
     {
@@ -71,71 +71,71 @@
       "variant": "phone-light",
       "url": "/student",
       "error": null,
-      "ms": 3338,
+      "ms": 3135,
       "violations": []
     },
     {
       "view": "student-booking-form",
       "variant": "desktop-light",
       "url": "/student",
-      "error": null,
-      "ms": 4360,
+      "error": "no clickable \"Court 1\"",
+      "ms": 3158,
       "violations": []
     },
     {
       "view": "student-booking-form",
       "variant": "desktop-dark",
       "url": "/student",
-      "error": null,
-      "ms": 4530,
+      "error": "no clickable \"Court 1\"",
+      "ms": 3193,
       "violations": []
     },
     {
       "view": "student-booking-form",
       "variant": "phone-light",
       "url": "/student",
-      "error": null,
-      "ms": 4389,
+      "error": "no clickable \"Court 1\"",
+      "ms": 3077,
       "violations": []
     },
     {
       "view": "student-suggestions",
       "variant": "desktop-light",
       "url": "/student",
-      "error": null,
-      "ms": 8634,
+      "error": "no clickable \"Court 1\"",
+      "ms": 3129,
       "violations": []
     },
     {
       "view": "student-suggestions",
       "variant": "desktop-dark",
       "url": "/student",
-      "error": null,
-      "ms": 8732,
+      "error": "no clickable \"Court 1\"",
+      "ms": 3162,
       "violations": []
     },
     {
       "view": "student-suggestions",
       "variant": "phone-light",
       "url": "/student",
-      "error": null,
-      "ms": 8574,
+      "error": "no clickable \"Court 1\"",
+      "ms": 3111,
       "violations": []
     },
     {
       "view": "student-report-problem",
       "variant": "desktop-light",
       "url": "/student",
-      "error": null,
-      "ms": 3639,
+      "error": "Node is either not clickable or not an Element",
+      "ms": 2202,
       "violations": []
     },
     {
       "view": "student-report-problem",
       "variant": "desktop-dark",
       "url": "/student",
-      "error": null,
-      "ms": 3768,
+      "error": "Node is either not clickable or not an Element",
+      "ms": 2194,
       "violations": []
     },
     {
@@ -143,7 +143,7 @@
       "variant": "phone-light",
       "url": "/student",
       "error": null,
-      "ms": 3781,
+      "ms": 3150,
       "violations": []
     },
     {
@@ -151,7 +151,7 @@
       "variant": "desktop-light",
       "url": "/student",
       "error": null,
-      "ms": 4354,
+      "ms": 4038,
       "violations": []
     },
     {
@@ -159,7 +159,7 @@
       "variant": "desktop-dark",
       "url": "/student",
       "error": null,
-      "ms": 4321,
+      "ms": 4041,
       "violations": []
     },
     {
@@ -167,7 +167,7 @@
       "variant": "phone-light",
       "url": "/student",
       "error": null,
-      "ms": 4348,
+      "ms": 4072,
       "violations": []
     },
     {
@@ -175,7 +175,7 @@
       "variant": "desktop-light",
       "url": "/student",
       "error": null,
-      "ms": 4027,
+      "ms": 3167,
       "violations": []
     },
     {
@@ -183,7 +183,7 @@
       "variant": "desktop-dark",
       "url": "/student",
       "error": null,
-      "ms": 5093,
+      "ms": 3128,
       "violations": []
     },
     {
@@ -191,7 +191,7 @@
       "variant": "phone-light",
       "url": "/student",
       "error": null,
-      "ms": 3842,
+      "ms": 3125,
       "violations": []
     },
     {
@@ -199,7 +199,7 @@
       "variant": "desktop-light",
       "url": "/facility-manager",
       "error": null,
-      "ms": 6729,
+      "ms": 2320,
       "violations": []
     },
     {
@@ -207,7 +207,7 @@
       "variant": "desktop-dark",
       "url": "/facility-manager",
       "error": null,
-      "ms": 6595,
+      "ms": 2282,
       "violations": []
     },
     {
@@ -215,7 +215,7 @@
       "variant": "phone-light",
       "url": "/facility-manager",
       "error": null,
-      "ms": 4355,
+      "ms": 2319,
       "violations": []
     },
     {
@@ -223,7 +223,7 @@
       "variant": "desktop-light",
       "url": "/admin",
       "error": null,
-      "ms": 2875,
+      "ms": 2299,
       "violations": []
     },
     {
@@ -231,7 +231,7 @@
       "variant": "desktop-dark",
       "url": "/admin",
       "error": null,
-      "ms": 2630,
+      "ms": 2240,
       "violations": []
     },
     {
@@ -239,7 +239,7 @@
       "variant": "phone-light",
       "url": "/admin",
       "error": null,
-      "ms": 2632,
+      "ms": 2285,
       "violations": []
     },
     {
@@ -247,7 +247,7 @@
       "variant": "desktop-light",
       "url": "/admin",
       "error": null,
-      "ms": 5430,
+      "ms": 4825,
       "violations": []
     },
     {
@@ -255,7 +255,7 @@
       "variant": "desktop-dark",
       "url": "/admin",
       "error": null,
-      "ms": 5374,
+      "ms": 4907,
       "violations": []
     },
     {
@@ -263,7 +263,7 @@
       "variant": "phone-light",
       "url": "/admin",
       "error": null,
-      "ms": 5094,
+      "ms": 4730,
       "violations": []
     },
     {
@@ -271,7 +271,7 @@
       "variant": "desktop-light",
       "url": "/admin",
       "error": null,
-      "ms": 3595,
+      "ms": 3246,
       "violations": []
     },
     {
@@ -279,7 +279,7 @@
       "variant": "desktop-dark",
       "url": "/admin",
       "error": null,
-      "ms": 3524,
+      "ms": 3213,
       "violations": []
     },
     {
@@ -287,7 +287,7 @@
       "variant": "phone-light",
       "url": "/admin",
       "error": null,
-      "ms": 3562,
+      "ms": 3154,
       "violations": []
     },
     {
@@ -295,7 +295,7 @@
       "variant": "desktop-light",
       "url": "/admin",
       "error": null,
-      "ms": 8328,
+      "ms": 6814,
       "violations": []
     },
     {
@@ -303,7 +303,7 @@
       "variant": "desktop-dark",
       "url": "/admin",
       "error": null,
-      "ms": 8728,
+      "ms": 6938,
       "violations": []
     },
     {
@@ -311,7 +311,7 @@
       "variant": "phone-light",
       "url": "/admin",
       "error": null,
-      "ms": 8863,
+      "ms": 6735,
       "violations": []
     },
     {
@@ -319,7 +319,7 @@
       "variant": "desktop-light",
       "url": "/admin",
       "error": null,
-      "ms": 4707,
+      "ms": 4111,
       "violations": []
     },
     {
@@ -327,7 +327,7 @@
       "variant": "desktop-dark",
       "url": "/admin",
       "error": null,
-      "ms": 4590,
+      "ms": 4116,
       "violations": []
     },
     {
@@ -335,7 +335,7 @@
       "variant": "phone-light",
       "url": "/admin",
       "error": null,
-      "ms": 4597,
+      "ms": 4119,
       "violations": []
     },
     {
@@ -343,7 +343,7 @@
       "variant": "desktop-light",
       "url": "/admin",
       "error": null,
-      "ms": 3615,
+      "ms": 3272,
       "violations": []
     },
     {
@@ -351,7 +351,7 @@
       "variant": "desktop-dark",
       "url": "/admin",
       "error": null,
-      "ms": 3588,
+      "ms": 3224,
       "violations": []
     },
     {
@@ -359,7 +359,7 @@
       "variant": "phone-light",
       "url": "/admin",
       "error": null,
-      "ms": 3596,
+      "ms": 3335,
       "violations": []
     },
     {
@@ -367,7 +367,7 @@
       "variant": "desktop-light",
       "url": "/admin",
       "error": null,
-      "ms": 4073,
+      "ms": 3290,
       "violations": []
     },
     {
@@ -375,7 +375,7 @@
       "variant": "desktop-dark",
       "url": "/admin",
       "error": null,
-      "ms": 3951,
+      "ms": 3278,
       "violations": []
     },
     {
@@ -383,7 +383,7 @@
       "variant": "phone-light",
       "url": "/admin",
       "error": null,
-      "ms": 3655,
+      "ms": 3225,
       "violations": []
     },
     {
@@ -391,7 +391,7 @@
       "variant": "desktop-light",
       "url": "/admin",
       "error": null,
-      "ms": 4632,
+      "ms": 4154,
       "violations": []
     },
     {
@@ -399,7 +399,7 @@
       "variant": "desktop-dark",
       "url": "/admin",
       "error": null,
-      "ms": 4744,
+      "ms": 4162,
       "violations": []
     },
     {
@@ -407,7 +407,7 @@
       "variant": "phone-light",
       "url": "/admin",
       "error": null,
-      "ms": 4559,
+      "ms": 4165,
       "violations": []
     },
     {
@@ -415,7 +415,7 @@
       "variant": "desktop-light",
       "url": "/admin",
       "error": null,
-      "ms": 4955,
+      "ms": 4270,
       "violations": []
     },
     {
@@ -423,7 +423,7 @@
       "variant": "desktop-dark",
       "url": "/admin",
       "error": null,
-      "ms": 4882,
+      "ms": 4203,
       "violations": []
     },
     {
@@ -431,7 +431,7 @@
       "variant": "phone-light",
       "url": "/admin",
       "error": null,
-      "ms": 4797,
+      "ms": 4251,
       "violations": []
     },
     {
@@ -439,7 +439,7 @@
       "variant": "desktop-light",
       "url": "/admin",
       "error": null,
-      "ms": 3432,
+      "ms": 3218,
       "violations": []
     },
     {
@@ -447,7 +447,7 @@
       "variant": "desktop-dark",
       "url": "/admin",
       "error": null,
-      "ms": 3497,
+      "ms": 3202,
       "violations": []
     },
     {
@@ -455,7 +455,7 @@
       "variant": "phone-light",
       "url": "/admin",
       "error": null,
-      "ms": 3602,
+      "ms": 3176,
       "violations": []
     },
     {
@@ -463,7 +463,7 @@
       "variant": "desktop-light",
       "url": "/admin",
       "error": null,
-      "ms": 3399,
+      "ms": 3221,
       "violations": []
     },
     {
@@ -471,7 +471,7 @@
       "variant": "desktop-dark",
       "url": "/admin",
       "error": null,
-      "ms": 3416,
+      "ms": 3235,
       "violations": []
     },
     {
@@ -479,7 +479,7 @@
       "variant": "phone-light",
       "url": "/admin",
       "error": null,
-      "ms": 3490,
+      "ms": 3221,
       "violations": []
     },
     {
@@ -487,7 +487,7 @@
       "variant": "desktop-light",
       "url": "/admin",
       "error": null,
-      "ms": 3602,
+      "ms": 3197,
       "violations": []
     },
     {
@@ -495,7 +495,7 @@
       "variant": "desktop-dark",
       "url": "/admin",
       "error": null,
-      "ms": 3612,
+      "ms": 3206,
       "violations": []
     },
     {
@@ -503,7 +503,7 @@
       "variant": "phone-light",
       "url": "/admin",
       "error": null,
-      "ms": 3560,
+      "ms": 3159,
       "violations": []
     },
     {
@@ -511,7 +511,7 @@
       "variant": "desktop-light",
       "url": "/admin",
       "error": null,
-      "ms": 3513,
+      "ms": 3139,
       "violations": []
     },
     {
@@ -519,7 +519,7 @@
       "variant": "desktop-dark",
       "url": "/admin",
       "error": null,
-      "ms": 3494,
+      "ms": 3150,
       "violations": []
     },
     {
@@ -527,7 +527,7 @@
       "variant": "phone-light",
       "url": "/admin",
       "error": null,
-      "ms": 3613,
+      "ms": 3093,
       "violations": []
     }
   ]

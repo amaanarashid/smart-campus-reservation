@@ -25,7 +25,21 @@ bool parseConfig(JsonVariantConst j, RoomConfig &c) {
     }
     if (!c.keypad) partState[P_KEYPAD] = PART_BAD_PINS;
   }
-  if (j["display"].is<JsonObjectConst>()) { c.display = true; c.pinSda = pinOf(j["display"]["sda"]); c.pinScl = pinOf(j["display"]["scl"]); }
+  JsonVariantConst d = j["display"];
+  if (d.is<JsonObjectConst>()) {
+    c.display = true;
+    String type = d["type"] | "ssd1306";     // no type = the OLED (setups made before the TFT)
+    if (type == "st7789") {
+      c.screenType = SCREEN_TFT;
+      c.pinSck = pinOf(d["sck"]); c.pinMosi = pinOf(d["mosi"]); c.pinCs = pinOf(d["cs"]);
+      c.pinDc = pinOf(d["dc"]); c.pinRst = pinOf(d["rst"]);
+      c.pinBl = d["bl"].isNull() ? -1 : pinOf(d["bl"]);
+    } else if (type == "ssd1306") {
+      c.pinSda = pinOf(d["sda"]); c.pinScl = pinOf(d["scl"]);
+    } else {
+      c.display = false; partState[P_DISPLAY] = PART_BAD_PINS;   // a screen this firmware can't drive
+    }
+  }
   if (j["leds"].is<JsonObjectConst>()) { c.leds = true; c.pinLedOk = pinOf(j["leds"]["ok"]); c.pinLedNo = pinOf(j["leds"]["no"]); }
   if (j["buzzer"].is<JsonObjectConst>()) { c.buzzer = true; c.pinBuzzer = pinOf(j["buzzer"]["pin"]); }
   if (j["presence"].is<JsonObjectConst>()) {
@@ -67,7 +81,12 @@ static void collect(const RoomConfig &c, Use *u, int &n) {
   auto add = [&](Part p, int pin, char role) { u[n++] = {p, pin, role}; };
   if (c.lock) { add(P_LOCK, c.pinServo, 'o'); add(P_LOCK, c.pinDoor, 'p'); }
   if (c.keypad) for (int i = 0; i < 4; i++) { add(P_KEYPAD, c.rows[i], 'p'); add(P_KEYPAD, c.cols[i], 'o'); }
-  if (c.display) { add(P_DISPLAY, c.pinSda, 'b'); add(P_DISPLAY, c.pinScl, 'b'); }
+  if (c.display && c.screenType == SCREEN_OLED) { add(P_DISPLAY, c.pinSda, 'b'); add(P_DISPLAY, c.pinScl, 'b'); }
+  if (c.display && c.screenType == SCREEN_TFT) {
+    add(P_DISPLAY, c.pinSck, 'o'); add(P_DISPLAY, c.pinMosi, 'o'); add(P_DISPLAY, c.pinCs, 'o');
+    add(P_DISPLAY, c.pinDc, 'o'); add(P_DISPLAY, c.pinRst, 'o');
+    if (c.pinBl != -1) add(P_DISPLAY, c.pinBl, 'o');
+  }
   if (c.leds) { add(P_LEDS, c.pinLedOk, 'o'); add(P_LEDS, c.pinLedNo, 'o'); }
   if (c.buzzer) add(P_BUZZER, c.pinBuzzer, 'o');
   if (c.presence) { add(P_PRESENCE, c.pinPir, 'i'); if (c.pinPeople != -1) add(P_PRESENCE, c.pinPeople, 'p'); }
@@ -99,14 +118,14 @@ static void switchOff(RoomConfig &c, Part p) {
 // A part with a pin this board cannot give it is not started, and the server
 // is told (bad_pins). The rest of the room still works.
 void checkPins(RoomConfig &c) {
-  Use u[40]; int n = 0;
+  Use u[48]; int n = 0;
   collect(c, u, n);
   bool bad[P_COUNT] = {false};
-  int owner[40];
-  for (int i = 0; i < 40; i++) owner[i] = -1;
+  int owner[MAX_GPIO];
+  for (int i = 0; i < MAX_GPIO; i++) owner[i] = -1;
   for (int i = 0; i < n; i++) {
     int pin = u[i].pin;
-    if (pin < 0 || pin >= 40 || !boardPinFree(pin)) { bad[u[i].part] = true; continue; }
+    if (pin < 0 || pin >= MAX_GPIO || !boardPinFree(pin)) { bad[u[i].part] = true; continue; }
     if (boardPinInputOnly(pin) && u[i].role != 'i') { bad[u[i].part] = true; continue; }
     if (owner[pin] >= 0 && owner[pin] != u[i].part) { bad[u[i].part] = true; continue; }
     if (owner[pin] == u[i].part) { bad[u[i].part] = true; continue; }   // same part twice
@@ -119,6 +138,17 @@ void checkPins(RoomConfig &c) {
     else if (on[p] && partState[p] == PART_OFF) partState[p] = PART_OK;
   }
   if (!c.lock && partState[P_KEYPAD] == PART_OK) { partState[P_KEYPAD] = PART_BAD_PINS; c.keypad = false; }
+}
+
+// One line per start (and per new setup) in the serial log: what runs, what
+// was refused. The quickest way to see why a part does nothing.
+void printSetup(const char *source) {
+  static const char *STATE[] = {"off", "ok", "not found", "pins refused"};
+  Serial.printf("Setup (%s, v%d):", source, cfg.version);
+  for (int i = 0; i < P_COUNT; i++)
+    if (partState[i] != PART_OFF) Serial.printf(" %s%s=%s", PART_NAMES[i],
+      i == P_DISPLAY ? (cfg.screenType == SCREEN_TFT ? "(tft)" : "(oled)") : "", STATE[partState[i]]);
+  Serial.println();
 }
 
 // ------------------------------------------------------------- flash copy --
@@ -139,9 +169,12 @@ bool loadSavedConfig(RoomConfig &out) {
   String s = store.getString("json", "");
   int v = store.getInt("v", 0);
   store.end();
-  if (s.length() == 0) return false;
+  if (s.length() == 0) { Serial.println("No setup saved yet"); return false; }
   JsonDocument d;
-  if (deserializeJson(d, s) || !parseConfig(d.as<JsonVariantConst>(), out)) return false;
+  if (deserializeJson(d, s) || !parseConfig(d.as<JsonVariantConst>(), out)) {
+    Serial.println("The saved setup could not be read");
+    return false;
+  }
   out.version = v;
   return true;
 }

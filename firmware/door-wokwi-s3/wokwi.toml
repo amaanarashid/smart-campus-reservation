@@ -1,0 +1,8 @@
+# Ready to run: open this folder in VS Code, press F1, "Wokwi: Start Simulator".
+# firmware.bin is a ready-made S3 test build (it holds this test device's key,
+# so it is git-ignored). To run your own build instead: `pio run -e s3-test`
+# in ../door-wokwi, then point firmware/elf at
+# '../door-wokwi/.pio/build/s3-test/firmware.bin' and '.../firmware.elf'.
+[wokwi]
+version = 1
+firmware = 'firmware.bin'
