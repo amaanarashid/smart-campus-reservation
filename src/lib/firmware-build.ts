@@ -12,7 +12,7 @@ import { writeConfig, writeKey } from "./esp-image";
  */
 
 export const FIRMWARE_FOLDER: Record<Board, string> = {
-  "wokwi-door": "wokwi", "wokwi-s3": "wokwi-s3", "esp32-devkit": "esp32-devkit", "esp32-cam": "esp32-cam",
+  "wokwi-door": "wokwi", "wokwi-s3": "wokwi-s3", "esp32-s3": "esp32-s3", "esp32-devkit": "esp32-devkit", "esp32-cam": "esp32-cam",
 };
 export const FIRMWARE_PARTS = ["bootloader.bin", "partitions.bin", "boot_app0.bin", "firmware.bin", "manifest.json"] as const;
 

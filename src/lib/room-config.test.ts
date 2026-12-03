@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   BOARDS, DOOR_KIT, KITS, S3_CONTROLLER, S3_DOOR_KIT, applyIrLearned, capabilities, defaultConfig, defaultPart, defaultScreen,
   checkConfig, isSim, kitConfig, kitsFor, parseConfig, parseReport, partProblems, pinUses, type Board, type RoomConfig,
+  S3_REAL_DOOR_KIT,
 } from "./room-config";
 
 describe("kits", () => {
@@ -17,11 +18,17 @@ describe("kits", () => {
     expect(DOOR_KIT.keypad).toEqual({ rows: [13, 16, 14, 27], cols: [26, 25, 33, 32] });
     expect(DOOR_KIT.ring).toEqual({ pin: 12, pixels: 16 });
   });
+  it("real S3 door kit: bench keypad column order, no Wokwi occupants switch", () => {
+    expect(S3_REAL_DOOR_KIT.keypad).toEqual({ rows: [1, 2, 42, 41], cols: [47, 39, 38, 40] });
+    expect(S3_REAL_DOOR_KIT.presence).toEqual({ pir: 7 });
+    expect(S3_DOOR_KIT.keypad?.cols).toEqual([40, 39, 38, 47]);   // Wokwi unchanged
+  });
   it("offers only kits that fit the board", () => {
     expect(kitsFor("esp32-cam").map((k) => k.id)).toEqual(["controller"]);
     expect(kitsFor("wokwi-door").map((k) => k.id)).toEqual(["door"]);
     expect(kitsFor("esp32-devkit").map((k) => k.id)).toEqual(["door", "controller"]);
     expect(kitsFor("wokwi-s3").map((k) => k.id)).toEqual(["door", "controller"]);
+    expect(kitsFor("esp32-s3").map((k) => k.id)).toEqual(["door", "controller"]);
   });
   it("hands out copies, not the template", () => {
     const a = kitConfig("door", "wokwi-door")!;
@@ -198,5 +205,14 @@ describe("ESP32-S3 (Wokwi) and the colour screen", () => {
   });
   it("defaults to the S3 door kit", () => {
     expect(defaultConfig("wokwi-s3")).toEqual(S3_DOOR_KIT);
+  });
+  it("the real S3 has the same pins and kits, without the Wokwi occupants switch (keypad columns per the bench)", () => {
+    expect(BOARDS["esp32-s3"].pins).toEqual(BOARDS["wokwi-s3"].pins);
+    expect(isSim("esp32-s3")).toBe(false);
+    const door = kitConfig("door", "esp32-s3")!;
+    expect(door.presence).toEqual({ pir: 7 });
+    expect({ ...door, presence: S3_DOOR_KIT.presence, keypad: S3_DOOR_KIT.keypad }).toEqual(S3_DOOR_KIT);
+    expect(kitConfig("controller", "esp32-s3")!.presence).toEqual({ pir: 7 });
+    for (const k of ["door", "controller"] as const) expect(checkConfig("esp32-s3", kitConfig(k, "esp32-s3")!).errors).toEqual([]);
   });
 });

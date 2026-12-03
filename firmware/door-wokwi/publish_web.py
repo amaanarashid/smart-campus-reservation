@@ -4,6 +4,7 @@
 #   public/firmware/wokwi/          (pio run -e wokwi-web) the "Simulated door" download;
 #                                   the app writes the room's key into it
 #   public/firmware/wokwi-s3/       (pio run -e wokwi-s3)  the same for the Wokwi ESP32-S3
+#   public/firmware/esp32-s3/       (pio run -e s3)        browser install, a real ESP32-S3
 #
 # Runs by itself after those builds (see platformio.ini), or by hand:
 #     python publish_web.py board .pio/build/board
@@ -19,12 +20,13 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
-TARGETS = {"board": "esp32-devkit", "cam": "esp32-cam", "wokwi-web": "wokwi", "wokwi-s3": "wokwi-s3"}
+TARGETS = {"board": "esp32-devkit", "cam": "esp32-cam", "wokwi-web": "wokwi", "wokwi-s3": "wokwi-s3", "s3": "esp32-s3"}
 NAMES = {"esp32-devkit": "Smart room device (ESP32 DevKit)", "esp32-cam": "Smart room device (ESP32-CAM)",
-         "wokwi": "Smart room door (Wokwi simulation)", "wokwi-s3": "Smart room device (Wokwi ESP32-S3)"}
+         "wokwi": "Smart room door (Wokwi simulation)", "wokwi-s3": "Smart room device (Wokwi ESP32-S3)",
+         "esp32-s3": "Smart room device (ESP32-S3)"}
 # chip family (for ESP Web Tools) and where its bootloader goes: 0x1000 on the
 # ESP32, 0x0 on the S3
-CHIPS = {"wokwi-s3": ("ESP32-S3", 0x0)}
+CHIPS = {"wokwi-s3": ("ESP32-S3", 0x0), "esp32-s3": ("ESP32-S3", 0x0)}
 HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
 
 
@@ -112,5 +114,5 @@ if env is not None:
         env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", _after_build)
 elif __name__ == "__main__":
     if len(sys.argv) != 3:
-        sys.exit("usage: python publish_web.py <board|cam|wokwi-web|wokwi-s3> <build folder>")
+        sys.exit("usage: python publish_web.py <board|cam|wokwi-web|wokwi-s3|s3> <build folder>")
     publish(sys.argv[1], sys.argv[2])

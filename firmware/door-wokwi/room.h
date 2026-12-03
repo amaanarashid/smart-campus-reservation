@@ -15,6 +15,9 @@
 #elif defined(BOARD_DEVKIT)
   #define BOARD_NAME "esp32-devkit"
   #define REAL_BOARD 1
+#elif defined(BOARD_S3)
+  #define BOARD_NAME "esp32-s3"      // a real ESP32-S3-DevKitC-1 N16R8
+  #define REAL_BOARD 1
 #elif defined(BOARD_WOKWI_S3)
   #define BOARD_WOKWI 1
   #define BOARD_NAME "wokwi-s3"      // Wokwi's ESP32-S3-DevKitC-1, pins as on an N16R8

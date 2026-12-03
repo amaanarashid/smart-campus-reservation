@@ -4,9 +4,9 @@
 // same SPI wiring) and draw in a 172-wide strip in the middle, with a grey
 // edge where the real screen ends. The layout is the same either way.
 //
-// Each frame is drawn into memory first and sent in one go (no flicker), and
-// only when something on it changed. If there is no memory for that, it
-// draws straight onto the screen.
+// A frame is drawn in 8 strips of 40 rows: each strip is drawn in memory
+// (14 KB, not 110 KB for the whole screen) and sent in one go, so there is no
+// flicker, and only when something on the screen changed.
 #include "room.h"
 #include <WiFi.h>
 #include <SPI.h>
@@ -22,8 +22,42 @@ extern PubSubClient mqtt;
 static const int W = 172, H = 320;
 static const long COUNTDOWN_S = 600;     // same as the OLED
 
+static const int ROWS = 40;              // rows per strip: H / ROWS strips
+
+// The whole 172 x 320 screen to draw on, but only ROWS rows of it kept in
+// memory: everything outside the strip at `top` is skipped. Drawing the frame
+// once per strip costs a little CPU and saves ~96 KB.
+class Strip : public Adafruit_GFX {
+ public:
+  uint16_t *buf;
+  int16_t top = 0;
+  Strip() : Adafruit_GFX(W, H) { buf = (uint16_t *)malloc(W * ROWS * 2); }
+  void drawPixel(int16_t x, int16_t y, uint16_t c) override {
+    y -= top;
+    if (x >= 0 && x < W && y >= 0 && y < ROWS) buf[x + y * W] = c;
+  }
+  void drawFastHLine(int16_t x, int16_t y, int16_t w, uint16_t c) override {
+    y -= top;
+    if (y < 0 || y >= ROWS) return;
+    if (x < 0) { w += x; x = 0; }
+    if (x + w > W) w = W - x;
+    for (uint16_t *p = buf + x + y * W; w > 0; w--) *p++ = c;
+  }
+  void drawFastVLine(int16_t x, int16_t y, int16_t h, uint16_t c) override {
+    if (h < 0) { y += h + 1; h = -h; }
+    if (x < 0 || x >= W) return;
+    int16_t a = max<int16_t>(y - top, 0), b = min<int16_t>(y - top + h, ROWS);
+    for (int16_t r = a; r < b; r++) buf[x + r * W] = c;
+  }
+  void fillRect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t c) override {
+    int16_t a = max<int16_t>(y, top), b = min<int16_t>(y + h, top + ROWS);
+    for (int16_t r = a; r < b; r++) drawFastHLine(x, r, w, c);
+  }
+  void fillScreen(uint16_t c) override { for (int i = 0; i < W * ROWS; i++) buf[i] = c; }
+};
+
 static Adafruit_SPITFT *panel = nullptr;
-static GFXcanvas16 *frame = nullptr;
+static Strip *frame = nullptr;
 static int xoff = 0;                     // where the 172-px strip starts on the panel
 static String lastKey = "", lastUrgent = "";
 static unsigned long lastDrawAt = 0;
@@ -48,26 +82,30 @@ bool tftBegin(const RoomConfig &c) {
 #else
   Adafruit_ST7789 *d = new Adafruit_ST7789(&SPI, c.pinCs, c.pinDc, c.pinRst);
   d->init(W, H);                                   // 172 x 320: the panel sits 34 px in (the library knows)
-  d->setSPISpeed(40000000);
+  d->setSPISpeed(20000000);                       // 40 MHz was too fast on jumper wires
   xoff = 0;
   d->fillScreen(BG);
 #endif
   panel = d;
-  // a 110 KB frame, only if Wi-Fi and the two TLS links (~140 KB) still fit after it
-  const size_t need = (size_t)W * H * 2, keep = 140 * 1024;
-  if (ESP.getFreeHeap() > need + keep) frame = new GFXcanvas16(W, H);
-  if (frame && !frame->getBuffer()) { delete frame; frame = nullptr; }
-  Serial.printf("Screen: colour TFT started, %s, %u KB memory left\n",
-                frame ? "frame in memory" : "not enough memory for a frame, drawing directly", ESP.getFreeHeap() / 1024);
+  frame = new Strip();
+  if (!frame->buf) { delete frame; frame = nullptr; }
+  Serial.printf("Screen: colour TFT started%s, %u KB memory left\n",
+                frame ? "" : ", but no memory to draw with", ESP.getFreeHeap() / 1024);
   lastKey = "";
-  return true;
+  return frame != nullptr;
 }
 
 // ------------------------------------------------------------ helpers --
-static Adafruit_GFX &gfx() { return frame ? (Adafruit_GFX &)*frame : (Adafruit_GFX &)*panel; }
+static Adafruit_GFX &gfx() { return *frame; }
 
-static void flush() {
-  if (frame) panel->drawRGBBitmap(xoff, 0, frame->getBuffer(), W, H);
+// Draw a whole frame (`f` draws everything, at screen coordinates) strip by strip.
+template <class F> static void paint(F f) {
+  for (int top = 0; top < H; top += ROWS) {
+    frame->top = top;
+    frame->fillScreen(BG);
+    f();
+    panel->drawRGBBitmap(xoff, top, frame->buf, W, ROWS);
+  }
 }
 
 static void text(const String &s, int x, int y, int size, uint16_t col) {
@@ -229,7 +267,7 @@ static void footer(bool wifi, bool remote) {
 }
 
 void tftDraw() {
-  if (!panel) return;
+  if (!panel || !frame) return;
   unsigned long now = millis();
   bool showMsg = now < msgUntil;
   long s = secsLeft();
@@ -254,13 +292,13 @@ void tftDraw() {
   lastUrgent = urgent;
   lastDrawAt = now;
 
-  gfx().fillScreen(BG);
-  header();
-  middle(showMsg, remoteMsg, countdown, s);
-  tiles();
-  presenceBar();
-  footer(wifi, remote);
-  flush();
+  paint([&] {
+    header();
+    middle(showMsg, remoteMsg, countdown, s);
+    tiles();
+    presenceBar();
+    footer(wifi, remote);
+  });
   if (firstFrame) {
     firstFrame = false;
     Serial.printf("Screen: room view drawn in %lu ms, %u KB memory left\n", millis() - now, ESP.getFreeHeap() / 1024);
@@ -269,22 +307,23 @@ void tftDraw() {
 
 // Before the room's setup is in: connecting, the code to type in the app.
 void tftDrawSetup(const String &line1, const String &line2, const String &big) {
-  if (!panel) return;
+  if (!panel || !frame) return;
   String key = "setup|" + line1 + "|" + line2 + "|" + big;
   if (key == lastKey) return;
   lastKey = key;
   lastUrgent = "";
-  Adafruit_GFX &g = gfx();
-  g.fillScreen(BG);
-  g.fillRect(0, 0, W, 40, CRIMSON);
-  centred("CAMPUS RESERVE", 16, 1, TEXT);
-  int y = wrapped(line1, 64, 2, TEXT, 3);
-  wrapped(line2, y + 4, 1, MUTED, 3);
-  if (big.length()) {
-    g.fillRoundRect(6, 170, W - 12, 64, 8, CARD);
-    g.drawRoundRect(6, 170, W - 12, 64, 8, CRIMSON);
-    centred(big, 191, 3, TEXT);
-  }
-  footer(WiFi.status() == WL_CONNECTED, false);
-  flush();
+  bool wifi = WiFi.status() == WL_CONNECTED;
+  paint([&] {
+    Adafruit_GFX &g = gfx();
+    g.fillRect(0, 0, W, 40, CRIMSON);
+    centred("CAMPUS RESERVE", 16, 1, TEXT);
+    int y = wrapped(line1, 64, 2, TEXT, 3);
+    wrapped(line2, y + 4, 1, MUTED, 3);
+    if (big.length()) {
+      g.fillRoundRect(6, 170, W - 12, 64, 8, CARD);
+      g.drawRoundRect(6, 170, W - 12, 64, 8, CRIMSON);
+      centred(big, 191, 3, TEXT);
+    }
+    footer(wifi, false);
+  });
 }

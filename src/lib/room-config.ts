@@ -27,6 +27,11 @@ export const BOARDS = {
     label: "Simulated ESP32-S3 (Wokwi)", short: "Simulated S3", chip: "esp32s3", sim: true,
     pins: [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 38, 39, 40, 41, 42, 47, 48],
   },
+  // the real board: an ESP32-S3-DevKitC-1 N16R8, the same free pins
+  "esp32-s3": {
+    label: "ESP32-S3", short: "ESP32-S3", chip: "esp32s3", sim: false,
+    pins: [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 38, 39, 40, 41, 42, 47, 48],
+  },
   "esp32-devkit": {
     label: "ESP32 DevKit", short: "ESP32", chip: "esp32", sim: false,
     pins: [0, 2, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 39],
@@ -172,6 +177,18 @@ export const S3_DOOR_KIT: RoomConfig = {
   ac: { type: "ir", tx: 4, rx: 5, ...IR_DEFAULTS },
 };
 
+/** The same on a real S3: no Wokwi "occupants" switch (see the wiring page). */
+const real = (c: RoomConfig): RoomConfig => ({ ...c, ...(c.presence ? { presence: { pir: c.presence.pir } } : {}) });
+/**
+ * Real S3 door kit. The 4x4 membrane keypad wired as on the wiring page reads
+ * its first and last columns on 47 and 40 (found with a pin finder on the
+ * bench), so those two swap compared with the Wokwi keypad.
+ */
+export const S3_REAL_DOOR_KIT: RoomConfig = {
+  ...real(S3_DOOR_KIT),
+  keypad: { rows: [1, 2, 42, 41], cols: [47, 39, 38, 40] },
+};
+
 /** Room controller on the S3: the parts bought for it (colour screen, IR LED + receiver) plus motion, lights, temperature. */
 export const S3_CONTROLLER: RoomConfig = {
   display: S3_TFT,
@@ -185,13 +202,14 @@ export const KITS = [
   {
     id: "door", label: "Door kit",
     blurb: "Keypad check-in, lock, screen, lights, air-con relay and the end-of-booking ring.",
-    configs: { "wokwi-door": DOOR_KIT, "wokwi-s3": S3_DOOR_KIT, "esp32-devkit": DOOR_KIT } as Partial<Record<Board, RoomConfig>>,
+    configs: { "wokwi-door": DOOR_KIT, "wokwi-s3": S3_DOOR_KIT, "esp32-s3": S3_REAL_DOOR_KIT, "esp32-devkit": DOOR_KIT } as Partial<Record<Board, RoomConfig>>,
   },
   {
     id: "controller", label: "Room controller",
     blurb: "No door: motion sensor, lights and an IR air-con. Students check in from the app.",
     configs: {
       "wokwi-s3": S3_CONTROLLER,
+      "esp32-s3": real(S3_CONTROLLER),
       "esp32-cam": {
         presence: { pir: 13 },
         lights: { pin: 12 },

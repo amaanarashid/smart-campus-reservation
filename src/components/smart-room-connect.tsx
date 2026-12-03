@@ -41,6 +41,7 @@ const ONLINE_WAIT_MS = 60_000;
 const BOARD_CHOICES: { board: Board; title: string; blurb: string; Icon: typeof Laptop }[] = [
   { board: "wokwi-door", title: "Wokwi simulation", blurb: "Runs in VS Code. A zip with the circuit drawn for the parts you pick.", Icon: Laptop },
   { board: "wokwi-s3", title: "Wokwi ESP32-S3", blurb: "The same, on an ESP32-S3 with the colour screen and IR air-con. Pins as on a real S3 N16R8.", Icon: Cpu },
+  { board: "esp32-s3", title: "ESP32-S3", blurb: "A real S3 N16R8 with the colour screen and IR air-con. Installed from this browser over USB.", Icon: CircuitBoard },
   { board: "esp32-devkit", title: "ESP32 DevKit", blurb: "A real board. Installed from this browser over USB.", Icon: CircuitBoard },
   { board: "esp32-cam", title: "ESP32-CAM", blurb: "A real board with few free pins: a room controller (lights, IR air-con).", Icon: Camera },
 ];
@@ -186,7 +187,10 @@ export default function SmartRoomConnect({ open, onOpenChange, facilities, devic
     setBusy(null);
     if (error && /peek_room_pairing/.test(error.message)) { await claim(null); return; }   // before upgrade-room-config.sql
     if (error || !data) { toast.error(error?.message ?? "That code was not found"); return; }
-    const b: Board = isBoard(data.board) ? data.board : "wokwi-door";
+    // the device's own report first: the database maps a board name it does not
+    // know yet (before supabase/upgrade-room-s3.sql) to wokwi-door
+    const reported = (data.report as { board?: unknown } | null)?.board;
+    const b: Board = isBoard(reported) ? reported : isBoard(data.board) ? data.board : "wokwi-door";
     setBoard(b);
     const keep = replacing && replacing.board === b ? parseConfig(replacing.config) : null;
     setSetup(keep ?? kitConfig(kitsFor(b)[0]?.id ?? "door", b) ?? {});
@@ -287,7 +291,7 @@ export default function SmartRoomConnect({ open, onOpenChange, facilities, devic
               </p>
             ) : (
               <ol className="list-decimal space-y-2 pl-5 text-sm text-muted-foreground">
-                <li>Plug the board into this computer with USB{board === "esp32-cam" ? " (through its ESP32-CAM-MB board)" : ""}.</li>
+                <li>Plug the board into this computer with USB{board === "esp32-cam" ? " (through its ESP32-CAM-MB board)" : board === "esp32-s3" ? " (the port marked COM or UART)" : ""}.</li>
                 <li className="space-y-1.5">
                   <span>Install, and pick the board&apos;s port. Choose to erase the board when asked if it ran other firmware before.</span>
                   <FirmwareInstallButton manifest={link.manifest} onStart={() => {

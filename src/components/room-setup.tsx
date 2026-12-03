@@ -25,7 +25,8 @@ export interface SetupDevice {
  */
 export default function RoomSetup({ device, onSaved }: { device: SetupDevice; onSaved: () => void }) {
   const report = (device.report ?? null) as DeviceReport | null;
-  const board: Board = isBoard(device.board) ? device.board : isBoard(report?.board) ? report!.board : "wokwi-door";
+  // what the device says it is first (see smart-room-connect.tsx peekCode)
+  const board: Board = isBoard(report?.board) ? report!.board : isBoard(device.board) ? device.board : "wokwi-door";
   const saved = parseConfig(device.config) ?? defaultConfig(board);
   const [draft, setDraft] = useState<RoomConfig>(saved);
   const [busy, setBusy] = useState<"save" | "learn" | null>(null);
