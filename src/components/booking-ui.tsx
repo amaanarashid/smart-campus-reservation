@@ -44,6 +44,18 @@ export function BookingSteps({ current, steps, onGo }: {
   );
 }
 
+/** Three little bars: how free something is (3 = plenty). */
+export function Meter({ free, inverted = false, narrow = false }: { free: number; inverted?: boolean; narrow?: boolean }) {
+  return (
+    <span className="flex gap-0.5" aria-hidden>
+      {[0, 1, 2].map((i) => (
+        <span key={i} className={`h-1 rounded-full ${narrow ? "w-1.5 sm:w-2.5" : "w-2.5"} ${
+          i < Math.min(free, 3) ? (inverted ? "bg-primary-foreground" : "bg-available") : inverted ? "bg-primary-foreground/30" : "bg-muted-foreground/25"}`} />
+      ))}
+    </span>
+  );
+}
+
 /** One-tap choices: every option is visible, so nothing has to be remembered or typed. */
 export function ChoiceChips<T extends string | number>({ label, options, value, onChange }: {
   label: string;

@@ -32,6 +32,7 @@ export async function GET(req: NextRequest) {
 
   // For the room's ambient light in the last 10 minutes: can the group extend?
   let extension: ReturnType<typeof extensionAvailability> | null = null;
+  let checkedOut = false;
   if (status.current) {
     const [{ data: next }, { data: rule }] = await Promise.all([
       cfg.db.from("reservations").select("start_time")
@@ -43,6 +44,7 @@ export async function GET(req: NextRequest) {
     // the running booking's own start is needed for the max-length limit
     const running = bookings.find((b) => b.end_time === status.current!.ends_at);
     if (running) extension = extensionAvailability(running, next?.start_time ?? null, rule ?? null);
+    checkedOut = running?.cancel_reason === "checked_out";
   }
 
   // Remote commands: anything still waiting (the HTTP fallback for MQTT), and
@@ -57,7 +59,9 @@ export async function GET(req: NextRequest) {
     ...(ver?.config_version ? { config_version: ver.config_version } : {}),
     current: status.current && {
       ...status.current,
-      can_extend: extension?.ok ?? false,
+      // the group checked out in the app: the device thanks them instead of "time's up"
+      checked_out: checkedOut,
+      can_extend: !checkedOut && (extension?.ok ?? false),
       extend_mins: extension?.mins ?? 0,
       extend_reason: extension?.reason ?? null,
     },

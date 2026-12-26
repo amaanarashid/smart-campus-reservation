@@ -87,10 +87,10 @@ const commands = [{ id: "cmd1", device_id: DEV, facility_id: devices[0].facility
 
 const W = { time: 0.5, capacity: 0.3, offpeak: 0.2 };
 const profiles = [
-  { id: STUDENT, full_name: NAMES[STUDENT], email: "aina@mail.apu.edu.my", role: "student", member_type: "undergraduate", rec_weights: W, rec_bandit: null, created_at: "2026-09-01T00:00:00Z" },
-  { id: OTHER, full_name: NAMES[OTHER], email: "daniel@mail.apu.edu.my", role: "student", member_type: "undergraduate", rec_weights: W, rec_bandit: null, created_at: "2026-09-02T00:00:00Z" },
-  { id: MANAGER, full_name: NAMES[MANAGER], email: "faiz@apu.edu.my", role: "facility_manager", member_type: "staff", rec_weights: W, rec_bandit: null, created_at: "2026-08-20T00:00:00Z" },
-  { id: ADMIN, full_name: NAMES[ADMIN], email: "admin@demo.campus", role: "admin", member_type: "staff", rec_weights: W, rec_bandit: null, created_at: "2026-08-01T00:00:00Z" },
+  { id: STUDENT, full_name: NAMES[STUDENT], email: "aina@mail.apu.edu.my", role: "student", member_type: "undergraduate", rec_weights: W, rec_bandit: null, email_alerts: true, created_at: "2026-09-01T00:00:00Z" },
+  { id: OTHER, full_name: NAMES[OTHER], email: "daniel@mail.apu.edu.my", role: "student", member_type: "undergraduate", rec_weights: W, rec_bandit: null, email_alerts: true, created_at: "2026-09-02T00:00:00Z" },
+  { id: MANAGER, full_name: NAMES[MANAGER], email: "faiz@apu.edu.my", role: "facility_manager", member_type: "staff", rec_weights: W, rec_bandit: null, email_alerts: true, created_at: "2026-08-20T00:00:00Z" },
+  { id: ADMIN, full_name: NAMES[ADMIN], email: "admin@demo.campus", role: "admin", member_type: "staff", rec_weights: W, rec_bandit: null, email_alerts: true, created_at: "2026-08-01T00:00:00Z" },
 ];
 const managed = [F("badminton", "Court 1"), F("badminton", "Court 2"), F("badminton", "Court 3"), F("badminton", "Court 4"), F("discussion_room", "Room A")];
 const facility_managers = managed.map((facility_id) => ({ facility_id, manager_id: MANAGER, profiles: { full_name: NAMES[MANAGER] } }));

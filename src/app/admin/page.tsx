@@ -520,7 +520,7 @@ export default function AdminDashboard() {
                     <Cpu className="h-5 w-5 text-primary" /> Smart rooms
                   </h2>
                   <p className="text-sm text-muted-foreground">
-                    Rooms with a connected device. Open one for its live 3D twin, readings, remote control and energy.
+                    Rooms with a connected device. Open one for its live 3D twin, readings, remote control and setup.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

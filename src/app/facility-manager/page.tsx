@@ -36,7 +36,7 @@ import { FLAG_TEXT, GLANCE_PAIRS, roomGlance } from "@/lib/room-glance";
 import { capabilities, parseConfig } from "@/lib/room-config";
 import type { TwinEvent } from "@/lib/twin-state";
 import {
-  AttendanceTile, CountTile, DayTile, DayTimeline, EnergyTile, LiveTile, LogTile, PAST_STRIPES,
+  AttendanceTile, CountTile, DayTile, DayTimeline, LiveTile, LogTile, PAST_STRIPES,
   RequestTile, StatusTile,
 } from "@/components/room-overview";
 import { clampDay, stripDays } from "@/lib/room-overview";
@@ -925,7 +925,7 @@ export default function ManagerDashboard() {
         </Card>
       ) : (
         selectedFacility ? (
-        /* ---------- one room: tiles (status, live, agenda, requests, attendance, problems, lost, energy, log) ---------- */
+        /* ---------- one room: tiles (status, live, agenda, requests, attendance, problems, lost, log) ---------- */
         <div key={selectedFacility.id} className="animate-step-in space-y-5">
           <div className="flex flex-wrap items-center gap-4">
             <Button variant="outline" className="h-10 shrink-0 gap-2 px-4 text-sm font-semibold"
@@ -963,7 +963,6 @@ export default function ManagerDashboard() {
             <CountTile i={6} kind="lost" count={roomUnclaimed.length} hot={false}
               sub={roomUnclaimed.length ? roomUnclaimed.slice(0, 2).map((x) => x.item_name).join(", ") + (roomUnclaimed.length > 2 ? "..." : "") : "Nothing waiting to be collected"}
               onOpen={() => setPanel("lost")} />
-            {roomG && <EnergyTile i={7} facilityId={selectedFacility.id} />}
             {roomG && <LogTile i={8} facilityId={selectedFacility.id} onOpen={() => setLiveOpen(true)} />}
           </div>
           )}

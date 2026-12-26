@@ -4,23 +4,22 @@ import { useCallback, useEffect, useState, type ComponentType, type CSSPropertie
 import { supabase } from "@/lib/supabase";
 import { useAutoRefresh } from "@/lib/use-auto-refresh";
 import type { Facility, FacilityRule, Reservation } from "@/lib/types";
-import { addDays, daysBetween, fmtDay, fmtRelativeDay, fmtTime, myAt, myDateKey } from "@/lib/time";
+import { addDays, daysBetween, fmtDay, fmtRelativeDay, fmtTime, myDateKey } from "@/lib/time";
 import {
   DAYS_AHEAD, DAYS_BACK, barWindow, dayLoad, fmtSpan, openHours, roomNow, stripDays,
 } from "@/lib/room-overview";
 import { FLAG_TEXT, type RoomGlance } from "@/lib/room-glance";
-import { energyReport, lastWeek, type EnergyBooking, type EnergyEvent, type EnergyReport } from "@/lib/energy";
 import { EVENT_LABEL, WARN } from "@/lib/room-events";
 import FacilityIso from "@/components/facility-iso";
 import { Button } from "@/components/ui/button";
 import {
-  Box, CalendarDays, CalendarPlus, Check, ChevronLeft, ChevronRight, History, Inbox, Leaf, Lightbulb,
-  Loader2, PackageSearch, PersonStanding, Radio, Snowflake, TriangleAlert, UserCheck, UserX, WifiOff, X, Zap,
+  Box, CalendarDays, CalendarPlus, Check, ChevronLeft, ChevronRight, History, Inbox, Lightbulb,
+  Loader2, PackageSearch, PersonStanding, Radio, Snowflake, TriangleAlert, UserCheck, UserX, WifiOff, X,
 } from "lucide-react";
 
 /**
  * The manager's room overview: a grid of tiles (status, live room, agenda
- * with a day picker, requests, attendance, problems, lost & found, energy,
+ * with a day picker, requests, attendance, problems, lost & found,
  * room log). Tiles that need the page's actions get them as callbacks; the
  * full lists open in a side panel the page owns.
  */
@@ -280,7 +279,6 @@ export function LiveTile({ i, facility, glance, onOpen }: { i: number; facility:
         {g.people !== null && chip(g.people, PersonStanding, g.people ? "People inside" : "Empty")}
         {g.lights !== null && chip(g.lights, Lightbulb, g.lights ? "Lights on" : "Lights off")}
         {g.ac !== null && chip(g.ac, Snowflake, g.ac ? "Cooling" : "Air-con off")}
-        {chip(g.kw > 0, Zap, `${g.kw.toFixed(2)} kW`)}
       </div>
     </section>
   );
@@ -424,53 +422,6 @@ function Quiet({ icon: I, text }: { icon: Icon; text: string }) {
     <p className="flex flex-1 items-center gap-2 text-sm text-muted-foreground">
       <span className="flex h-8 w-8 items-center justify-center rounded-full bg-muted"><I className="h-4 w-4" /></span>{text}
     </p>
-  );
-}
-
-/** Energy this week: today's kWh and, per day, used vs a room powered for every booked minute. */
-export function EnergyTile({ i, facilityId }: { i: number; facilityId: string }) {
-  const [rep, setRep] = useState<EnergyReport | null>(null);
-  const load = useCallback(async () => {
-    const now = new Date();
-    const { fromDay, toDay } = lastWeek(now);
-    const since = new Date(myAt(fromDay, "00:00").getTime() - 86_400_000).toISOString();
-    const [{ data: ev }, { data: bk }] = await Promise.all([
-      supabase.from("room_events").select("at, kind, reservation_id")
-        .eq("facility_id", facilityId).gte("at", since).order("at", { ascending: false }).limit(3000),
-      supabase.from("reservations").select("id, start_time, end_time, status, checked_in_at, cancel_reason")
-        .eq("facility_id", facilityId).gte("start_time", since),
-    ]);
-    setRep(energyReport((ev as EnergyEvent[]) ?? [], (bk as EnergyBooking[]) ?? [], fromDay, toDay, now));
-  }, [facilityId]);
-  useEffect(() => { const t = setTimeout(load, 0); return () => clearTimeout(t); }, [load]);
-  useAutoRefresh(load, 60_000);
-
-  const days = rep?.days ?? [];
-  const top = Math.max(0.01, ...days.map((d) => Math.max(d.baselineKwh, d.actualKwh)));
-  const today = days[days.length - 1];
-  return (
-    <Tile i={i} icon={Leaf} title="Energy" className="md:col-span-2">
-      {!rep ? <div className="skeleton h-28 rounded-lg" /> : (
-        <div className="flex flex-1 flex-wrap items-end gap-6">
-          <div className="space-y-1">
-            <p className="font-display text-4xl font-semibold leading-none tabular-nums">{today?.actualKwh ?? 0}<span className="pl-1 text-base font-normal text-muted-foreground">kWh today</span></p>
-            <p className="text-xs text-muted-foreground">{rep.totals.savedPct}% less than always-on this week · {rep.totals.co2Kg} kg CO₂ avoided</p>
-          </div>
-          <div className="ml-auto flex h-24 min-w-[12rem] flex-1 items-end gap-1.5" role="img"
-            aria-label={`Energy per day, last 7 days: ${days.map((d) => `${fmtDay(d.day)} ${d.actualKwh} kWh`).join(", ")}`}>
-            {days.map((d, k) => (
-              <div key={d.day} className="flex h-full flex-1 flex-col items-center justify-end gap-1">
-                <div className="relative flex w-full flex-1 items-end justify-center">
-                  <span className="absolute bottom-0 w-full rounded-t bg-muted" style={{ height: `${(d.baselineKwh / top) * 100}%` }} />
-                  <span className={`relative w-3/5 rounded-t ${k === days.length - 1 ? "bg-primary" : "bg-primary/55"}`} style={{ height: `${(d.actualKwh / top) * 100}%` }} />
-                </div>
-                <span className="text-[10px] text-muted-foreground">{fmtDay(d.day).slice(0, 2)}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </Tile>
   );
 }
 

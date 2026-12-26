@@ -354,7 +354,7 @@ export default function RoomControls({
                   {r.result?.warned_occupants === true && <span className="text-xs text-muted-foreground">people warned first</span>}
                   {typeof r.result?.error === "string" && <span className="text-xs text-muted-foreground">{r.result.error}</span>}
                   {r.kind === "ir_learn" && typeof r.result?.protocol === "string" && (
-                    <span className="text-xs text-muted-foreground">heard {r.result.protocol === "RAW" ? "an unknown make (recorded)" : r.result.protocol}</span>
+                    <span className="text-xs text-muted-foreground">{irHeard(r.result ?? {})}</span>
                   )}
                   {r.via && <span className="text-[11px] uppercase text-muted-foreground">{r.via}</span>}
                   <Badge variant={STATUS[r.status].variant} className="h-5 px-1.5 text-[10px]">
@@ -368,4 +368,18 @@ export default function RoomControls({
       )}
     </div>
   );
+}
+
+/** What a Learn press recorded, from the device's reply: "ON recorded - TRANSCOLD, 24 bits, 24°C cool". */
+function irHeard(r: Record<string, unknown>): string {
+  const slot = typeof r.slot === "string" ? r.slot.toUpperCase() : null;
+  const heard = typeof r.heard === "string" && r.heard !== "UNKNOWN" ? r.heard : null;
+  const facts = [
+    heard ?? "make not recognised",
+    typeof r.bits === "number" ? `${r.bits} bits` : null,
+    typeof r.length === "number" ? `${r.length} pulses` : null,
+    typeof r.temp === "number" ? `${r.temp}°C${typeof r.mode === "string" ? ` ${r.mode}` : ""}` : null,
+  ].filter(Boolean).join(", ");
+  if (r.protocol !== "RAW") return `heard ${String(r.protocol)}`;
+  return `${slot ? `${slot} recorded` : "recorded"} - ${facts}`;
 }

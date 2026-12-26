@@ -10,6 +10,8 @@ export interface Profile {
   rec_bandit?: unknown;
   /** Who they are on campus; decides which facilities they may book (upgrade-access-limits.sql). */
   member_type?: MemberType;
+  /** Alerts by email too (upgrade-alerts.sql); undefined until that has run. */
+  email_alerts?: boolean;
 }
 
 export type MemberType = "undergraduate" | "postgraduate" | "staff";

@@ -25,6 +25,7 @@ import {
 import {
   allocate, bestFitRoom, maxCapacity, mergeRules, noRoomReason, spreadTimes, type Want,
 } from "@/lib/allocate";
+import { dayLevel, weekStart } from "@/lib/week";
 import { ensureProfile } from "@/lib/profile";
 import { useAutoRefresh } from "@/lib/use-auto-refresh";
 
@@ -42,7 +43,10 @@ import FacilityIso from "@/components/facility-iso";
 import VenueArt from "@/components/venue-art";
 import PopularTimes from "@/components/popular-times";
 import SlotSuggestions from "@/components/slot-suggestions";
-import { AnswerChip, BigChoice, BookingSteps, Disclosure, WizardProgress } from "@/components/booking-ui";
+import { AnswerChip, BigChoice, BookingSteps, Disclosure, Meter, WizardProgress } from "@/components/booking-ui";
+import BookingConfirmed from "@/components/booking-confirmed";
+import DayPicker from "@/components/day-picker";
+import WeekCalendar from "@/components/week-calendar";
 import IdeasPanel from "@/components/ideas-panel";
 import ReportProblemDialog, { CATEGORY_ICON } from "@/components/report-problem-dialog";
 import {
@@ -53,7 +57,7 @@ import { logEvent } from "@/lib/evaluation";
 import {
   CalendarDays, CalendarPlus, Clock, CheckCircle2, ChevronDown, ArrowLeft, BarChart3, History, PackagePlus,
   MapPin, Users2, User, UsersRound, Zap, Sun, Sunrise, Sunset, Moon, DoorOpen, ArrowRight, CalendarX, Copy, KeyRound, Loader2, MessageSquareWarning, Lock,
-  TriangleAlert,
+  TriangleAlert, LogOut, List,
 } from "lucide-react";
 
 const STATUS_COLOR: Record<string, "default" | "secondary" | "destructive" | "outline"> = {
@@ -85,18 +89,6 @@ const PART_ICON: Record<string, ReactNode> = {
   Evening: <Sunset className="h-3.5 w-3.5" aria-hidden />,
   Night: <Moon className="h-3.5 w-3.5" aria-hidden />,
 };
-
-/** Three little bars: how many rooms are free for the group at a time (3 = three or more). */
-function Meter({ free, inverted = false }: { free: number; inverted?: boolean }) {
-  return (
-    <span className="flex gap-0.5" aria-hidden>
-      {[0, 1, 2].map((i) => (
-        <span key={i} className={`h-1 w-2.5 rounded-full ${
-          i < Math.min(free, 3) ? (inverted ? "bg-primary-foreground" : "bg-available") : inverted ? "bg-primary-foreground/30" : "bg-muted-foreground/25"}`} />
-      ))}
-    </span>
-  );
-}
 
 /** How many upcoming bookings the desktop side column shows. */
 const RAIL_MAX = 3;
@@ -133,6 +125,11 @@ export default function StudentDashboard() {
   // one task on screen at a time
   const [view, setView] = useState<"book" | "bookings">("book");
   const [justBooked, setJustBooked] = useState<string | null>(null);
+  // "My bookings" as a list or as a week; the week is read on its own, so any week can be opened
+  const [bookingsAs, setBookingsAs] = useState<"list" | "week">("list");
+  const [weekOf, setWeekOf] = useState<string>(() => weekStart(myDateKey()));
+  const [weekRows, setWeekRows] = useState<{ key: string; rows: Reservation[] }>({ key: "", rows: [] });
+  const [weekPick, setWeekPick] = useState<string | null>(null);
   const flowRef = useRef<HTMLDivElement>(null);
   const suggestionsRef = useRef<HTMLDivElement>(null);
 
@@ -153,6 +150,8 @@ export default function StudentDashboard() {
   // times still have a free room and which room the request would get
   const [busyCache, setBusyCache] = useState<Record<string, BusySlot[]>>({});
   const [busyTick, setBusyTick] = useState(0);
+  // the same for every bookable day at once, for the "Pick a date" calendar
+  const [rangeBusy, setRangeBusy] = useState<{ key: string; byDay: Record<string, BusySlot[]> } | null>(null);
 
   // booking form
   const [date, setDate] = useState<string>(() => myDateKey());
@@ -185,6 +184,9 @@ export default function StudentDashboard() {
   /** "Can't make it" (too late to cancel): the booking waiting for "Yes, release it" */
   const [confirmRelease, setConfirmRelease] = useState<string | null>(null);
   const [releasingId, setReleasingId] = useState<string | null>(null);
+  /** "Check out": a checked-in booking waiting for "Yes, check out", and the one being checked out */
+  const [confirmCheckout, setConfirmCheckout] = useState<string | null>(null);
+  const [checkingOutId, setCheckingOutId] = useState<string | null>(null);
   /** own no-shows from the strike window (upgrade-strikes.sql) */
   const [strikeRows, setStrikeRows] = useState<StrikeRow[]>([]);
   // room feedback
@@ -219,6 +221,28 @@ export default function StudentDashboard() {
     setOpenIssues((iss as { facility_id: string; category: ReportCategory; urgency: ReportUrgency }[]) ?? []);
   }, []);
 
+  /**
+   * Rooms, their rules and which have a smart door. Re-read on every auto
+   * refresh and right before booking, so a room an admin closed or resized
+   * a moment ago is never offered or picked with old numbers.
+   */
+  const loadCatalog = useCallback(async () => {
+    const [{ data: f, error: fErr }, { data: r, error: rErr }, { data: doors }] = await Promise.all([
+      supabase.from("facilities_full").select("*").eq("status", "active").order("name"),
+      supabase.from("effective_facility_rules").select("*"),
+      // view added by upgrade-room-access.sql; if it is not there yet, no doors
+      supabase.from("door_facilities").select("facility_id"),
+    ]);
+    if (fErr || rErr) return { error: (fErr ?? rErr)!.message, facilities: null, rules: null };
+    const list = (f as Facility[]) ?? [];
+    const map: Record<string, FacilityRule> = {};
+    (r as FacilityRule[] | null)?.forEach((x) => { map[x.facility_id] = x; });
+    setFacilities(list);
+    setRules(map);
+    setDoorRooms(new Set((doors ?? []).map((d: { facility_id: string }) => d.facility_id)));
+    return { error: null, facilities: list, rules: map };
+  }, []);
+
   useEffect(() => {
     (async () => {
       const p = await ensureProfile();
@@ -226,34 +250,26 @@ export default function StudentDashboard() {
       setProfile(p);
       // all first-load reads at once (one round trip of waiting, not five in a row)
       const nowIso = new Date().toISOString();
-      const [{ data: f, error: fErr }, { data: r, error: rErr }, { data: e }, { data: cur }, { data: doors }] = await Promise.all([
-        supabase.from("facilities_full").select("*").eq("status", "active").order("name"),
-        supabase.from("effective_facility_rules").select("*"),
+      const [catalog, { data: e }, { data: cur }] = await Promise.all([
+        loadCatalog(),
         supabase.from("equipment").select("*").order("name"),
         // which facilities are in use right now?
         busyQuery((t) => supabase
           .from(t).select("facility_id")
           .in("status", ["pending", "approved"])
           .lte("start_time", nowIso).gte("end_time", nowIso)),
-        // view added by upgrade-room-access.sql; if it is not there yet, no doors
-        supabase.from("door_facilities").select("facility_id"),
         loadBookings(p.id),
       ]);
-      if (fErr || rErr) {
-        setLoadError((fErr ?? rErr)!.message);
-        console.error("student load:", fErr ?? rErr);
+      if (catalog.error) {
+        setLoadError(catalog.error);
+        console.error("student load:", catalog.error);
       }
-      setFacilities((f as Facility[]) ?? []);
-      const map: Record<string, FacilityRule> = {};
-      (r as FacilityRule[] | null)?.forEach((x) => { map[x.facility_id] = x; });
-      setRules(map);
       setEquipment((e as Equipment[]) ?? []);
       setBusyNow(new Set(((cur as { facility_id: string }[] | null) ?? []).map((x) => x.facility_id)));
-      setDoorRooms(new Set((doors ?? []).map((d: { facility_id: string }) => d.facility_id)));
       setNowMs(Date.now());
       setLoading(false);
     })();
-  }, [router, loadBookings]);
+  }, [router, loadBookings, loadCatalog]);
 
   // keep "My bookings", in-use badges and known issues current without reloading
   useAutoRefresh(async () => {
@@ -263,6 +279,7 @@ export default function StudentDashboard() {
       busyQuery((t) => supabase.from(t).select("facility_id")
         .in("status", ["pending", "approved"]).lte("start_time", nowIso).gte("end_time", nowIso)),
       loadBookings(profile.id),
+      loadCatalog(),          // capacity, rules or a room closed by an admin
     ]);
     setBusyNow(new Set((cur ?? []).map((x) => x.facility_id)));
     setBusyTick((t) => t + 1);
@@ -349,19 +366,28 @@ export default function StudentDashboard() {
     const shortfall = await equipmentShortfall(start, end);
     if (shortfall) { toast.error(shortfall); return; }
 
+    // the rooms as they are now, not as they were when the page opened: an
+    // admin may have closed one or changed its capacity or rules since
+    const catalog = await loadCatalog();
+    const nowRules = catalog.rules ?? rules;
+    const rooms = (catalog.facilities ?? facilities).filter((f) =>
+      f.venue === venue && f.category_id === kind && canBook(nowRules[f.id], profile.member_type));
+    if (rooms.length === 0) { toast.error(`No ${kindName.toLowerCase() || "room"} here is open for booking right now.`); return; }
+
     const day = myDateKey(start);
-    const fresh = await fetchDayBusy(kindRooms.map((f) => f.id), day);
+    const fresh = await fetchDayBusy(rooms.map((f) => f.id), day);
     setBusyCache((c) => ({ ...c, [`${kind}|${day}`]: fresh }));
     const want: Want = { start, end, participants };
-    const order = allocate(kindRooms, rules, fresh, want, new Date(), { avoid: urgentRooms });
+    const order = allocate(rooms, nowRules, fresh, want, new Date(), { avoid: urgentRooms });
     if (order.length === 0) {
-      toast.error(noRoomReason(kindRooms, rules, fresh, want, new Date()));
+      toast.error(noRoomReason(rooms, nowRules, fresh, want, new Date()));
       await suggestAlternatives(start);
       return;
     }
 
+    let refused: string | null = null;
     for (const room of order) {
-      const status = rules[room.id]?.auto_approve ? "approved" : "pending";
+      const status = nowRules[room.id]?.auto_approve ? "approved" : "pending";
       const { data: created, error } = await supabase.from("reservations").insert({
         facility_id: room.id, user_id: profile.id,
         start_time: start.toISOString(), end_time: end.toISOString(),
@@ -369,15 +395,18 @@ export default function StudentDashboard() {
       }).select().single();
       // taken between our check and the insert: try the next room
       if (error?.message.includes("no_overlap")) continue;
+      // this room's own rules said no (closed, too small, hours changed a
+      // moment ago): another room of the same kind may still fit
+      if (error?.code === "23514") { refused = error.message; continue; }
       if (error || !created) { toast.error(error?.message ?? "Booking failed"); return; }
-      await afterBooking(created as Reservation, room, status, start, end, fromSuggestion, rank);
+      await afterBooking(created as Reservation, start, end, fromSuggestion, rank);
       return;
     }
-    toast.error("Those rooms were taken just now - here are the closest free times.");
+    toast.error(refused ?? "Those rooms were taken just now - here are the closest free times.");
     await suggestAlternatives(start);
   }
 
-  async function afterBooking(created: Reservation, room: Facility, status: string, start: Date, end: Date,
+  async function afterBooking(created: Reservation, start: Date, end: Date,
     fromSuggestion?: ScoredSlot, rank?: number) {
     if (!profile) return;
     const eqRows = Object.entries(equipReq)
@@ -387,10 +416,6 @@ export default function StudentDashboard() {
       const { error: eqErr } = await supabase.from("reservation_equipment").insert(eqRows);
       if (eqErr) toast.warning("Booked, but equipment request failed: " + eqErr.message);
     }
-
-    toast.success(status === "approved"
-      ? `Booked: ${room.name}` + (eqRows.length ? " - equipment reserved" : "")
-      : `Requested: ${room.name} - staff will approve it` + (eqRows.length ? " with equipment" : ""));
 
     if (fromSuggestion && suggestions) {
       const idx = rank ?? 0;
@@ -428,6 +453,7 @@ export default function StudentDashboard() {
     setWizStep(0);
     setWhenMode(null);
     setJustBooked(created.id);
+    setBookingsAs("list");
     setView("bookings");
     window.scrollTo(0, 0);
   }
@@ -589,6 +615,10 @@ export default function StudentDashboard() {
   const noneAuto = kindRooms.every((f) => !rules[f.id]?.auto_approve);
   const shownRule = previewRule ?? (kindRooms[0] ? rules[kindRooms[0].id] : null);
 
+  // which rooms of this kind can be booked, and how big: changes when an admin
+  // closes, adds or resizes one (the catalog is re-read on every auto refresh)
+  const roomsKey = kindRooms.map((f) => `${f.id}:${f.capacity}`).join(",");
+
   // load the chosen day and today (for "Soonest"), and again on auto-refresh
   useEffect(() => {
     if (!kind) return;
@@ -605,9 +635,61 @@ export default function StudentDashboard() {
       });
     })();
     return () => { stale = true; };
-    // the rooms of a kind do not change while its form is open
+    // kindRooms is read through roomsKey (a new array every render)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, venue, date, todayKeyNow, busyTick]);
+  }, [kind, venue, date, todayKeyNow, busyTick, roomsKey]);
+
+  // "Pick a date": every bookable day in one read, to show how free each one is
+  const advanceDays = formRule?.max_advance_days ?? 0;
+  const rangeKey = kind && whenMode === "date" ? `${kind}|${roomsKey}|${todayKeyNow}|${advanceDays}` : "";
+  useEffect(() => {
+    if (!rangeKey) return;
+    let stale = false;
+    const ids = kindRooms.map((f) => f.id);
+    (async () => {
+      const { data, error } = await busyQuery((t) => supabase.from(t).select("id,facility_id,start_time,end_time,status")
+        .in("facility_id", ids).in("status", ["pending", "approved"])
+        .lt("start_time", myAt(addDays(todayKeyNow, advanceDays + 1), "00:00").toISOString())
+        .gt("end_time", myAt(todayKeyNow, "00:00").toISOString())
+        .order("start_time").limit(1000));
+      const rows = (data as BusySlot[] | null) ?? [];
+      // no levels at all rather than wrong ones, if the read failed or was cut off
+      if (stale || error || rows.length === 1000) return;
+      const byDay: Record<string, BusySlot[]> = {};
+      for (const b of rows) (byDay[myDateKey(new Date(b.start_time))] ??= []).push(b);
+      setRangeBusy({ key: rangeKey, byDay });
+    })();
+    return () => { stale = true; };
+    // kindRooms is read through rangeKey (a new array every render)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rangeKey, busyTick]);
+  /** How free a day is for this group and length; null while loading. */
+  const levelOf = (day: string) => {
+    if (rangeBusy?.key !== rangeKey) return null;
+    const times = timeOptions(formRule, day, duration, clock);
+    const taken = rangeBusy.byDay[day] ?? [];
+    const free = times.filter((t) => allocate(kindRooms, rules, taken, wantAt(t, day), clock, { avoid: urgentRooms }).length > 0);
+    return dayLevel(free.length, times.length);
+  };
+
+  // the week shown in "My bookings": re-read when the week or the bookings change
+  const weekKey = view === "bookings" && bookingsAs === "week" && profile ? `${profile.id}|${weekOf}` : "";
+  useEffect(() => {
+    if (!weekKey) return;
+    let stale = false;
+    const [uid, monday] = weekKey.split("|");
+    (async () => {
+      const { data } = await supabase.from("reservations").select("*").eq("user_id", uid)
+        .in("status", ["pending", "approved"])
+        .gte("start_time", myAt(monday, "00:00").toISOString())
+        .lt("start_time", myAt(addDays(monday, 7), "00:00").toISOString())
+        .order("start_time");
+      if (!stale) setWeekRows({ key: weekKey, rows: (data as Reservation[] | null) ?? [] });
+    })();
+    return () => { stale = true; };
+  }, [weekKey, myBookings]);
+  const weekBookings = weekRows.key === weekKey ? weekRows.rows : [];
+  const weekPicked = weekBookings.find((b) => b.id === weekPick) ?? null;
 
   // ---------- moving through the steps ----------
   /** Open the form for one kind of space in a place; `preset` repeats an earlier request. */
@@ -804,6 +886,22 @@ export default function StudentDashboard() {
     if (profile) await loadBookings(profile.id);
   }
 
+  /** Done early: end a running, checked-in booking now so others can use the room (upgrade-checkout.sql). */
+  async function checkOut(r: Reservation) {
+    if (checkingOutId) return;
+    setCheckingOutId(r.id);
+    const { data, error } = await supabase.rpc("check_out_my_booking", { p_reservation: r.id });
+    setCheckingOutId(null);
+    if (error) {
+      toast.error(/check_out_my_booking/.test(error.message) ? "This needs a database update (upgrade-checkout.sql)." : error.message);
+      return;
+    }
+    const freed = (data as { freed_mins?: number } | null)?.freed_mins ?? 0;
+    toast.success(freed > 0 ? `Checked out. ${freed} min given back for others - thank you!` : "Checked out. Thank you!");
+    if (profile) await loadBookings(profile.id);
+    setBusyTick((t) => t + 1);           // the freed time shows as free straight away
+  }
+
   const now = nowMs;
 
   // My bookings: anything still to come or running first (soonest first),
@@ -821,7 +919,6 @@ export default function StudentDashboard() {
   // desktop only: upcoming bookings beside the place and kind steps
   const showRail = !kind && activeBookings.length > 0;
 
-  const todayKey = myDateKey(new Date(now || 0));
   const stepKey = !venue ? "venues" : !kind ? `venue:${venue}` : `kind:${venue}|${kind}`;
   // repeat an earlier request (place, kind, group, length), only where the student can still book
   const recent = recentRequests(myBookings, facilities)
@@ -855,9 +952,9 @@ export default function StudentDashboard() {
       }
     }, 200);
     return () => { stale = true; clearTimeout(t); };
-    // findSlots reads the loaded rooms and rules, which do not change while a form is open
+    // findSlots reads the loaded rooms and rules: worked out again when an admin changes them (roomsKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [offerKey, usual]);
+  }, [offerKey, usual, roomsKey]);
 
   const storedBandit = profile?.rec_bandit;
   const bandit = isBanditState(storedBandit) ? storedBandit : null;
@@ -899,7 +996,7 @@ export default function StudentDashboard() {
     const checkInBy = grace ? new Date(start.getTime() + grace * 60000) : null;
     const showDeadline = !!checkInBy && b.status === "approved" && !b.checked_in_at &&
       now >= start.getTime() - 15 * 60000 && now < checkInBy.getTime();
-    const canExtend = running && !!b.checked_in_at;
+    const canExtend = running && !!b.checked_in_at && b.cancel_reason !== "checked_out";
     const endingSoon = canExtend && end.getTime() - now <= 10 * 60000;
     const released = b.status === "cancelled" && b.cancel_reason === "no_checkin";
     // too late for a normal cancel, but the room can still be given back
@@ -942,6 +1039,9 @@ export default function StudentDashboard() {
             {b.checked_in_at && <Badge variant="outline" className="gap-1"><CheckCircle2 className="h-3 w-3" />Checked in</Badge>}
             {b.cancel_reason === "early_leave" && b.status === "approved" && (
               <Badge variant="secondary">Ended early - room empty</Badge>
+            )}
+            {b.cancel_reason === "checked_out" && b.status === "approved" && (
+              <Badge variant="secondary" className="gap-1"><LogOut className="h-3 w-3" />Checked out early</Badge>
             )}
             {b.no_show && !released && <Badge variant="destructive">No-show</Badge>}
             {b.status === "cancelled" && b.cancel_reason === "released" && <Badge variant="outline">Released - not counted</Badge>}
@@ -999,6 +1099,20 @@ export default function StudentDashboard() {
               +30 min
             </Button>
           )}
+          {canExtend && (confirmCheckout === b.id ? (
+            <span className="animate-pop-in flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-muted-foreground">Leaving now? The rest of your time goes back to others.</span>
+              <Button size="sm" variant="destructive" disabled={!!checkingOutId} onClick={() => { setConfirmCheckout(null); checkOut(b); }}>
+                {checkingOutId === b.id && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Yes, check out
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setConfirmCheckout(null)}>Stay</Button>
+            </span>
+          ) : (
+            <Button size="sm" variant="ghost" className="gap-1.5 text-muted-foreground" disabled={!!checkingOutId}
+              onClick={() => setConfirmCheckout(b.id)} title="Done early? End the booking now so others can use the room">
+              <LogOut className="h-3.5 w-3.5" /> Check out
+            </Button>
+          ))}
           {releasable && (confirmRelease === b.id ? (
             <span className="animate-pop-in flex flex-wrap items-center gap-1.5">
               <span className="text-xs text-muted-foreground">Give this room back? It won&apos;t count as a missed booking.</span>
@@ -1047,6 +1161,35 @@ export default function StudentDashboard() {
           </div>
         )}
       </div>
+    );
+  }
+
+  /** Shown at the top of "My bookings" right after booking, until closed. */
+  function renderConfirmed() {
+    const b = myBookings.find((x) => x.id === justBooked);
+    if (!b || !now || (b.status !== "approved" && b.status !== "pending")) return null;
+    const f = facilities.find((x) => x.id === b.facility_id);
+    const start = new Date(b.start_time);
+    const end = new Date(b.end_time);
+    const rule = rules[b.facility_id];
+    const by = rule?.checkin_grace_mins ? fmtTime(new Date(start.getTime() + rule.checkin_grace_mins * 60000)) : null;
+    const how = doorRooms.has(b.facility_id) ? "Type your door code at the door" : "Tap Check in here";
+    const notice = rule?.cancellation_hours ?? 0;
+    // only once upgrade-alerts.sql has run, and only when the reminder will really come (booked 90+ min ahead)
+    const reminded = profile?.email_alerts !== undefined && start.getTime() - now >= 90 * 60000;
+    return (
+      <BookingConfirmed key={b.id} status={b.status}
+        room={f?.name ?? "Your room"} venue={f?.venue ?? ""}
+        day={capitalise(fmtRelativeDay(myDateKey(start), new Date(now)))}
+        time={`${fmtTime(start)} - ${fmtTime(end)}`} people={b.participants}
+        next={{
+          remind: reminded ? `We'll remind you an hour before${b.status === "pending" ? ", once it is approved" : ""}.` : null,
+          arrive: by ? `${how} by ${by}, or the room goes to someone else.` : null,
+          change: start.getTime() - now < notice * 3_600_000 ? "Plans changed? Tap Can't make it, so others can use the room."
+            : notice > 0 ? `Plans changed? Cancel up to ${notice} h before.` : "Plans changed? Cancel any time before it starts.",
+        }}
+        onAnother={() => { setJustBooked(null); setView("book"); }}
+        onClose={() => setJustBooked(null)} />
     );
   }
 
@@ -1365,13 +1508,7 @@ export default function StudentDashboard() {
                             </div>
 
                             {whenMode === "date" && (
-                              <div className="animate-field-in flex items-center gap-2">
-                                <Input type="date" aria-label="Date" value={date}
-                                  min={todayKey}
-                                  max={formRule ? addDays(todayKey, formRule.max_advance_days) : undefined}
-                                  className="h-10 w-auto"
-                                  onChange={(e) => { if (e.target.value) changeDate(e.target.value); }} />
-                              </div>
+                              <DayPicker today={todayKeyNow} maxAdvanceDays={advanceDays} value={date} onPick={changeDate} levelOf={levelOf} />
                             )}
 
                             {whenMode && whenMode !== "soonest" && (
@@ -1592,16 +1729,38 @@ export default function StudentDashboard() {
             )}
           </TabsContent>
 
-          <TabsContent value="bookings">
+          <TabsContent value="bookings" className="space-y-5">
+            {renderConfirmed()}
             <Card className="animate-reveal">
-              <CardHeader className="pb-2">
-                <CardTitle className="font-display text-xl">My bookings</CardTitle>
-                <CardDescription>
-                  {activeBookings.length} coming up{pendingCount > 0 ? ` - ${pendingCount} waiting for approval` : ""}
-                </CardDescription>
+              <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 pb-2">
+                <div>
+                  <CardTitle className="font-display text-xl">My bookings</CardTitle>
+                  <CardDescription>
+                    {activeBookings.length} coming up{pendingCount > 0 ? ` - ${pendingCount} waiting for approval` : ""}
+                  </CardDescription>
+                </div>
+                {myBookings.length > 0 && (
+                  <div role="group" aria-label="Show bookings as" className="flex rounded-lg border p-0.5">
+                    {([["list", "List", <List key="l" className="h-4 w-4" />], ["week", "Week", <CalendarDays key="w" className="h-4 w-4" />]] as const).map(([v, label, icon]) => (
+                      <button key={v} type="button" aria-pressed={bookingsAs === v} onClick={() => { setBookingsAs(v); setWeekPick(null); }}
+                        className={`flex h-8 items-center gap-1.5 rounded-md px-3 text-sm font-medium transition-colors ${
+                          bookingsAs === v ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>
+                        {icon} {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </CardHeader>
               <CardContent>
-                {myBookings.length === 0 ? (
+                {bookingsAs === "week" && myBookings.length > 0 ? (
+                  <div className="space-y-4">
+                    <WeekCalendar monday={weekOf} onWeek={(m) => { setWeekOf(m); setWeekPick(null); }}
+                      bookings={weekBookings} loading={weekRows.key !== weekKey}
+                      roomName={(b) => facilities.find((x) => x.id === b.facility_id)?.name ?? "Room"}
+                      nowMs={now} selectedId={weekPick} onSelect={setWeekPick} />
+                    {weekPicked && renderBooking(weekPicked, 0)}
+                  </div>
+                ) : myBookings.length === 0 ? (
                   <div className="flex flex-col items-center gap-3 py-10 text-center">
                     <CalendarX className="h-8 w-8 text-muted-foreground/50" />
                     <p className="font-medium">No bookings yet</p>

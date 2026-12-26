@@ -1,15 +1,24 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   AC_FANS, AC_MODES, BOARDS, IR_PROTOCOLS, PART_LABEL, SCREEN_LABEL, checkConfig, defaultPart, defaultScreen, isSim, kitConfig, kitsFor,
   pinUses, screenType, type Board, type DeviceReport, type Part, type RoomConfig, type ScreenType,
 } from "@/lib/room-config";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { CircleAlert, TriangleAlert } from "lucide-react";
+import BoardDiagram, { partColour } from "@/components/board-diagram";
+import {
+  CircleAlert, Grid3x3, Lightbulb, LockKeyhole, Monitor, PersonStanding, Radio, Snowflake, Thermometer,
+  TrafficCone, TriangleAlert, Volume2, CircleDot, type LucideIcon,
+} from "lucide-react";
 
 export const PARTS: Part[] = ["lock", "keypad", "display", "leds", "buzzer", "presence", "lights", "ac", "temperature", "ring", "status_led"];
+
+const PART_ICON: Record<Part, LucideIcon> = {
+  lock: LockKeyhole, keypad: Grid3x3, display: Monitor, leds: TrafficCone, buzzer: Volume2, presence: PersonStanding,
+  lights: Lightbulb, ac: Snowflake, temperature: Thermometer, ring: CircleDot, status_led: Radio,
+};
 
 /** The pin fields of each part, as [path in the part, label]. Keypad pins are listed in order. */
 const FIELDS: Partial<Record<Part, [string, string][]>> = {
@@ -29,7 +38,7 @@ const FIELDS: Partial<Record<Part, [string, string][]>> = {
 const TFT_FIELDS: [string, string][] = [["sck", "SCL"], ["mosi", "SDA"], ["cs", "CS"], ["dc", "DC"], ["rst", "RES"], ["bl", "BLK"]];
 
 const STATE_BADGE: Record<string, { text: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
-  ok: { text: "working", variant: "default" },
+  ok: { text: "working", variant: "outline" },
   missing: { text: "not found", variant: "destructive" },
   bad_pins: { text: "pins refused", variant: "destructive" },
 };
@@ -51,7 +60,7 @@ function setAt(o: PartObj, path: string, value: unknown): PartObj {
  * room-config.ts underneath. Used by Connect a room (before the firmware is
  * made) and by Room setup (after). `report` adds what the device found.
  */
-export default function PartsEditor({ board, value, onChange, fallback, report, acExtra, showWiring }: {
+export default function PartsEditor({ board, value, onChange, fallback, report, acExtra, showWiring, showBoard = true }: {
   board: Board;
   value: RoomConfig;
   onChange: (c: RoomConfig) => void;
@@ -62,7 +71,11 @@ export default function PartsEditor({ board, value, onChange, fallback, report, 
   acExtra?: ReactNode;
   /** a "what goes where" list, for wiring a real board */
   showWiring?: boolean;
+  /** the picture of the board with each part's pins (beside the list when there is room) */
+  showBoard?: boolean;
 }) {
+  // the part under the pointer, lit up on the board picture (and the other way round)
+  const [hover, setHover] = useState<Part | null>(null);
   const pins = BOARDS[board].pins;
   const check = checkConfig(board, value);
   const setPart = (part: Part, v: RoomConfig[Part] | undefined) => {
@@ -77,6 +90,7 @@ export default function PartsEditor({ board, value, onChange, fallback, report, 
     const v = getAt((value[part] ?? {}) as PartObj, path);
     return (
       <label key={path} className="flex items-center gap-1 text-xs text-muted-foreground">
+        <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: partColour(part) }} aria-hidden />
         {label}
         <select className="h-7 rounded-md border bg-background px-1 text-xs text-foreground" value={typeof v === "number" ? v : ""}
           onChange={(e) => setField(part, path, Number(e.target.value))} aria-label={`${PART_LABEL[part]} ${label} pin`}>
@@ -107,18 +121,29 @@ export default function PartsEditor({ board, value, onChange, fallback, report, 
         <Button type="button" size="sm" variant="ghost" className="h-7" onClick={() => onChange({})}>Nothing</Button>
       </div>
 
-      <ul className="divide-y rounded-lg border">
+      <div className="@container">
+      <div className="grid items-start gap-4 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,27rem)]">
+      <ul className="space-y-2">
         {PARTS.map((part) => {
           const on = value[part] !== undefined;
           const st = report?.parts?.[part];
           const badge = on && st ? STATE_BADGE[st] : null;
+          const Icon = PART_ICON[part];
           return (
-            <li key={part} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2">
-              <label className="flex min-w-44 flex-1 items-center gap-2 text-sm font-medium">
+            <li key={part} onMouseEnter={() => on && setHover(part)} onMouseLeave={() => setHover(null)}
+              className={`flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-l-4 px-3 py-2.5 transition-colors ${
+                on ? "bg-card" : "border-dashed bg-muted/20"} ${hover === part ? "ring-2 ring-ring/40" : ""}`}
+              style={{ borderLeftColor: on ? partColour(part) : undefined }}>
+              <label className="flex min-w-44 flex-1 items-center gap-2.5 text-sm font-medium">
                 <input type="checkbox" className="h-4 w-4 accent-[var(--primary)]" checked={on}
                   onChange={(e) => setPart(part, e.target.checked ? (fallback?.[part] ?? defaultPart(board, part) ?? undefined) : undefined)} />
-                {PART_LABEL[part]}
-                {badge && <Badge variant={badge.variant} className="h-5 px-1.5 text-[10px]">{badge.text}</Badge>}
+                <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${on ? "" : "bg-muted text-muted-foreground"}`}
+                  style={on ? { background: partColour(part), color: "var(--part-ink)" } : undefined} aria-hidden>
+                  <Icon className="h-4 w-4" />
+                </span>
+                <span className={`whitespace-nowrap ${on ? "" : "text-muted-foreground"}`}>{PART_LABEL[part]}</span>
+                {badge && <Badge variant={badge.variant}
+                  className={`h-5 px-1.5 text-[10px] ${st === "ok" ? "border-available/40 bg-available/10 text-available-text" : ""}`}>{badge.text}</Badge>}
               </label>
               {on && part === "display" && value.display && (
                 <div className="flex w-full flex-wrap items-center gap-2 pl-6">
@@ -198,6 +223,13 @@ export default function PartsEditor({ board, value, onChange, fallback, report, 
           );
         })}
       </ul>
+      {showBoard && (
+        <div className="rounded-xl border bg-muted/20 p-3 @3xl:sticky @3xl:top-4">
+          <BoardDiagram board={board} config={value} highlight={hover} onHover={setHover} />
+        </div>
+      )}
+      </div>
+      </div>
 
       {(check.errors.length > 0 || check.warnings.length > 0) && (
         <ul className="space-y-1 text-xs">

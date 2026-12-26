@@ -10,18 +10,15 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
-  ArrowLeft, CalendarDays, Cpu, Leaf,
-  MapPin, Users2, Wifi, WifiOff, Zap,
+  ArrowLeft, CalendarDays, Cpu,
+  MapPin, Users2, Wifi, WifiOff,
 } from "lucide-react";
-import {
-  ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend,
-} from "recharts";
 import RoomControls from "@/components/room-controls";
 import RoomSetup from "@/components/room-setup";
-import { capabilities, parseConfig } from "@/lib/room-config";
+import { BOARDS, capabilities, isBoard, isSim, parseConfig } from "@/lib/room-config";
 import { twinReading, type TwinBooking, type TwinEvent } from "@/lib/twin-state";
-import { AC_KW, LIGHT_KW, energyReport, lastWeek, type EnergyBooking, type EnergyEvent, type EnergyReport } from "@/lib/energy";
-import { fmtDay, fmtRelativeDay, fmtTime, myAt, myDateKey } from "@/lib/time";
+import { energyReport, lastWeek, type EnergyBooking, type EnergyEvent, type EnergyReport } from "@/lib/energy";
+import { fmtRelativeDay, fmtTime, myAt, myDateKey } from "@/lib/time";
 import { EVENT_LABEL, WARN } from "@/lib/room-events";
 
 // three.js is only downloaded when a facility is opened
@@ -54,15 +51,15 @@ async function findDevice(facilityId: string): Promise<{ data: DeviceRow | null 
 }
 
 const LIVE_MS = 10_000;     // backup poll; Realtime normally delivers changes within ~0.5 s
-const ENERGY_MS = 60_000;   // slow poll: a week of events for the energy figures
+const WEEK_MS = 60_000;     // slow poll: a week of events for the room's weekly counts
 
 // labels for the room log live in lib/room-events.ts (shared with the manager overview)
 
 
 /**
  * One facility, opened from the admin Smart room grid: a 3D twin fed by the
- * room's Wokwi device (or by its bookings if it has none), live readings,
- * today's schedule, the room log and the energy figures.
+ * room's device (or by its bookings if it has none), live readings,
+ * today's schedule, the room log and what the room did this week.
  */
 export default function FacilityDetail({ facility, rule, onBack, canSetup = true }: {
   facility: Facility;
@@ -75,8 +72,8 @@ export default function FacilityDetail({ facility, rule, onBack, canSetup = true
   const [device, setDevice] = useState<DeviceRow | null>(null);
   const [events, setEvents] = useState<Ev[]>([]);
   const [bookings, setBookings] = useState<Bk[]>([]);
-  // worked out once per week load (every minute), not on every 1 s clock tick
-  const [weekEnergy, setWeekEnergy] = useState<EnergyReport | null>(null);
+  // this week's counts (releases, extensions...), worked out once per minute, not every clock tick
+  const [week, setWeek] = useState<EnergyReport | null>(null);
   const [polledAt, setPolledAt] = useState(0);
   const [nowMs, setNowMs] = useState(0);
 
@@ -112,7 +109,7 @@ export default function FacilityDetail({ facility, rule, onBack, canSetup = true
         .select("id, start_time, end_time, status, checked_in_at, cancel_reason, participants, profiles(full_name)")
         .eq("facility_id", facility.id).gte("start_time", since),
     ]);
-    setWeekEnergy(energyReport((ev as Ev[]) ?? [], (bk as unknown as Bk[]) ?? [], fromDay, toDay, now));
+    setWeek(energyReport((ev as Ev[]) ?? [], (bk as unknown as Bk[]) ?? [], fromDay, toDay, now));
   }, [facility.id]);
 
   useEffect(() => {
@@ -139,7 +136,7 @@ export default function FacilityDetail({ facility, rule, onBack, canSetup = true
   }, [loadLive, loadWeek, facility.id]);
   // backup polls, paused while the tab is hidden
   useAutoRefresh(loadLive, LIVE_MS);
-  useAutoRefresh(loadWeek, ENERGY_MS);
+  useAutoRefresh(loadWeek, WEEK_MS);
 
   const now = new Date(nowMs || 0);
   const reading = twinReading({
@@ -148,9 +145,12 @@ export default function FacilityDetail({ facility, rule, onBack, canSetup = true
   });
   const running = reading.running as Bk | null;
   const secsLeft = running ? Math.max(0, Math.floor((new Date(running.end_time).getTime() - nowMs) / 1000)) : 0;
-  const powerKw = (reading.lights ? LIGHT_KW : 0) + (reading.ac ? AC_KW : 0);
-  const energy = device ? weekEnergy : null;
-  const todayKwh = energy?.days[energy.days.length - 1]?.actualKwh ?? 0;
+  const counts = device ? week?.counts ?? null : null;
+  // what the device is: the board it reports first (the stored one can be an old guess)
+  const reported = (device?.report as { board?: unknown } | null)?.board;
+  const board = isBoard(reported) ? reported : isBoard(device?.board) ? device.board : null;
+  const sim = board ? isSim(board) : false;
+  const liveFrom = board ? (sim ? "Wokwi" : BOARDS[board].label) : "the device";
   const statusText = { free: "Free now", booked: "Booked - waiting for check-in", in_use: "In use", offline: "Offline", inactive: "Offline for maintenance" }[reading.status];
   const ago = polledAt ? Math.max(0, Math.round((nowMs - polledAt) / 1000)) : null;
 
@@ -185,7 +185,7 @@ export default function FacilityDetail({ facility, rule, onBack, canSetup = true
                   <span className="relative inline-flex h-2 w-2 rounded-full bg-primary" />
                 </span>
               ) : <WifiOff className="h-3.5 w-3.5" />}
-              {reading.online ? "Live from Wokwi" : "Device offline"}
+              {reading.online ? `Live from ${liveFrom}` : "Device offline"}
               {ago !== null && <span className="text-muted-foreground">· {ago}s ago</span>}
             </span>
           ) : (
@@ -229,37 +229,10 @@ export default function FacilityDetail({ facility, rule, onBack, canSetup = true
                 state={{
                   people: reading.people, lights: reading.lights, ac: reading.ac, door: reading.doorOpen,
                   unlocked: reading.source === "device" ? reading.unlocked : undefined,
-                }}>
-                {reading.source === "device" && (
-                  <div className="flex items-center gap-3 rounded-xl border bg-muted/30 px-3 py-2.5">
-                    <Zap className={`h-5 w-5 ${powerKw ? "text-primary" : "text-muted-foreground"}`} />
-                    <span className="font-display text-xl font-semibold tabular-nums">{powerKw.toFixed(2)} kW</span>
-                    <span className="ml-auto text-xs text-muted-foreground">{todayKwh} kWh today</span>
-                  </div>
-                )}
-              </RoomControls>
+                }} />
             </CardContent>
           </Card>
 
-          {energy && (
-            <Card>
-              <CardContent className="grid grid-cols-3 gap-2 py-4 text-center">
-                {([
-                  ["Saved", `${energy.totals.savedKwh} kWh`],
-                  ["Less energy", `${energy.totals.savedPct}%`],
-                  ["CO₂ avoided", `${energy.totals.co2Kg} kg`],
-                ] as const).map(([l, v]) => (
-                  <div key={l}>
-                    <p className="font-display text-lg font-semibold">{v}</p>
-                    <p className="text-[11px] text-muted-foreground">{l}, 7 days</p>
-                  </div>
-                ))}
-                <p className="col-span-3 flex items-center justify-center gap-1 pt-1 text-[11px] text-muted-foreground">
-                  <Leaf className="h-3 w-3" /> vs a room powered for every booked minute - chart below
-                </p>
-              </CardContent>
-            </Card>
-          )}
         </div>
       </div>
 
@@ -313,7 +286,9 @@ export default function FacilityDetail({ facility, rule, onBack, canSetup = true
                 Connect a device to this room to get live readings: Smart room, then Connect a room.
               </p>
             ) : events.length === 0 ? (
-              <p className="py-6 text-center text-sm text-muted-foreground">Nothing yet - start the Wokwi simulation.</p>
+              <p className="py-6 text-center text-sm text-muted-foreground">
+                {sim ? "Nothing yet - start the Wokwi simulation." : "Nothing yet - switch the device on."}
+              </p>
             ) : (
               <ol className="space-y-1.5">
                 {events.filter((e) => e.kind !== "heartbeat").slice(0, 30).map((e) => (
@@ -335,38 +310,21 @@ export default function FacilityDetail({ facility, rule, onBack, canSetup = true
       {/* what is wired to the device (admins change it; the device restarts with it) */}
       {device && canSetup && <RoomSetup key={`${device.id}-${device.config_version ?? 0}`} device={device} onSaved={loadLive} />}
 
-      {/* energy chart */}
-      {energy && (
+      {/* what the room did this week */}
+      {counts && (
         <Card>
           <CardHeader>
-            <CardTitle className="font-display flex items-center gap-2"><Zap className="h-5 w-5 text-primary" /> Energy per day, last 7 days</CardTitle>
-            <CardDescription>
-              Conventional room: lights and air-con on for every booked minute, including no-shows and early leavers.
-              Smart room: what the device actually switched on. E = P × t with lights {LIGHT_KW} kW and air-con {AC_KW} kW (assumed ratings).
-            </CardDescription>
+            <CardTitle className="font-display flex items-center gap-2"><CalendarDays className="h-5 w-5 text-primary" /> Last 7 days</CardTitle>
+            <CardDescription>What the room&apos;s device did on its own this week.</CardDescription>
           </CardHeader>
-          <CardContent className="space-y-4">
-            <ResponsiveContainer width="100%" height={260}>
-              <BarChart data={energy.days.map((d) => ({
-                day: fmtDay(d.day).split(" ").slice(0, 2).join(" "),
-                "Conventional room": d.baselineKwh, "Smart room": d.actualKwh,
-              }))} margin={{ left: -10, right: 8 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-                <XAxis dataKey="day" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} unit=" kWh" width={60} />
-                <Tooltip contentStyle={{ fontSize: 12, borderRadius: 8, background: "var(--popover)", color: "var(--popover-foreground)", border: "1px solid var(--border)" }} formatter={(v) => `${v} kWh`} />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="Conventional room" fill="var(--chart-5)" radius={[3, 3, 0, 0]} />
-                <Bar dataKey="Smart room" fill="var(--chart-1)" radius={[3, 3, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+          <CardContent>
             <div className="grid gap-2 text-center sm:grid-cols-5">
               {([
-                ["No-shows released", energy.counts.noShowsReleased],
-                ["Early releases", energy.counts.earlyReleases],
-                ["Extensions", energy.counts.extensions],
-                ["Overstays", energy.counts.overstays],
-                ["Reminders", energy.counts.reminders],
+                ["No-shows released", counts.noShowsReleased],
+                ["Early releases", counts.earlyReleases],
+                ["Extensions", counts.extensions],
+                ["Overstays", counts.overstays],
+                ["Reminders", counts.reminders],
               ] as const).map(([label, n]) => (
                 <div key={label} className="rounded-lg border bg-muted/30 px-2 py-2">
                   <p className="font-display text-xl font-semibold">{n}</p>

@@ -29,10 +29,14 @@ const DOT: Record<string, string> = {
   room_report_update: "bg-green-500",
   strike: "bg-destructive",
   strike_cleared: "bg-green-500",
+  booking_reminder: "bg-amber-500",
+  staff_new_booking: "bg-green-500",
+  staff_cancelled: "bg-destructive",
 };
 
-/** "Still coming?" notes get a Not coming button for this long (the note goes out 15-70 min before the start). */
+/** Reminders get a Not coming button for this long (they go out 5-70 min before the start). */
 const RELEASE_BUTTON_MS = 3 * 3_600_000;
+const ASKS = new Set(["noshow_check", "booking_reminder"]);
 
 export default function NotificationBell() {
   const [items, setItems] = useState<AppNotification[]>([]);
@@ -42,6 +46,8 @@ export default function NotificationBell() {
   const [openedAt, setOpenedAt] = useState(0);
   const [releasing, setReleasing] = useState<string | null>(null);
   const [released, setReleased] = useState<Set<string>>(new Set());
+  /** alerts by email too; null = not known, or upgrade-alerts.sql has not run (then there is no switch) */
+  const [byEmail, setByEmail] = useState<boolean | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async (userId: string) => {
@@ -58,7 +64,11 @@ export default function NotificationBell() {
       const user = session?.user;
       if (!user) return;
       setUid(user.id);
-      await load(user.id);
+      const [, { data: pref }] = await Promise.all([
+        load(user.id),
+        supabase.from("profiles").select("email_alerts").eq("id", user.id).maybeSingle(),
+      ]);
+      setByEmail((pref as { email_alerts?: boolean } | null)?.email_alerts ?? null);
     })();
   }, [load]);
 
@@ -85,6 +95,14 @@ export default function NotificationBell() {
       await supabase.from("notifications").update({ read: true }).eq("user_id", uid).eq("read", false);
       setItems((prev) => prev.map((i) => ({ ...i, read: true })));
     }
+  }
+
+  async function toggleEmail() {
+    if (!uid || byEmail === null) return;
+    const next = !byEmail;
+    setByEmail(next);
+    const { error } = await supabase.from("profiles").update({ email_alerts: next }).eq("id", uid);
+    if (error) { setByEmail(!next); toast.error("That could not be saved. Try again."); }
   }
 
   /** "Not coming": give the booking back now (upgrade-strikes.sql). Never counts as a missed booking. */
@@ -138,7 +156,7 @@ export default function NotificationBell() {
                     <p className="text-sm font-medium">{n.title}</p>
                     {n.body && <p className="text-xs text-muted-foreground">{n.body}</p>}
                     <p className="pt-0.5 text-[11px] text-muted-foreground">{timeAgo(n.created_at)}</p>
-                    {n.type === "noshow_check" && n.entity_id && openedAt - new Date(n.created_at).getTime() < RELEASE_BUTTON_MS && (
+                    {ASKS.has(n.type) && n.entity_id && openedAt - new Date(n.created_at).getTime() < RELEASE_BUTTON_MS && (
                       released.has(n.id)
                         ? <p className="pt-1 text-xs font-medium text-muted-foreground">Released</p>
                         : (
@@ -154,6 +172,18 @@ export default function NotificationBell() {
               ))
             )}
           </div>
+          {byEmail !== null && (
+            <div className="flex items-center justify-between gap-3 border-t bg-muted/40 px-4 py-2.5">
+              <span className="text-sm" id="email-alerts-label">
+                Email me too
+                <span className="block text-xs text-muted-foreground">So you know when the app is closed</span>
+              </span>
+              <button type="button" role="switch" aria-checked={byEmail} aria-labelledby="email-alerts-label" onClick={toggleEmail}
+                className={`flex h-6 w-11 shrink-0 items-center rounded-full border p-0.5 transition-colors ${byEmail ? "border-primary bg-primary" : "border-muted-foreground bg-muted"}`}>
+                <span className={`h-4.5 w-4.5 rounded-full shadow-sm transition-transform ${byEmail ? "translate-x-5 bg-primary-foreground" : "bg-muted-foreground"}`} />
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

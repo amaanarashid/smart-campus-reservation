@@ -43,6 +43,8 @@ export interface DoorBooking {
   end_time: string;
   status: string;
   checked_in_at: string | null;
+  /** 'checked_out' = the group ended it early in the app (upgrade-checkout.sql) */
+  cancel_reason?: string | null;
 }
 
 /** The window in which a booking's code opens the door. */

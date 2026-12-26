@@ -50,7 +50,7 @@ begin
     execute format('alter table public.reservations drop constraint %I', c.conname);
   end loop;
   alter table public.reservations add constraint reservations_cancel_reason_check
-    check (cancel_reason is null or cancel_reason in ('user', 'no_checkin', 'early_leave', 'admin', 'staff'));
+    check (cancel_reason is null or cancel_reason in ('user', 'no_checkin', 'early_leave', 'admin', 'staff', 'released', 'checked_out'));   -- every reason, so re-running this never refuses newer rows
 end $$;
 
 -- ------------------------------------------- create a walk-in or a block --

@@ -74,6 +74,19 @@
   --border: oklch(0.91 0.008 70);
   --input: oklch(0.91 0.008 70);
   --ring: oklch(0.46 0.17 25);
+  /* Room setup: one colour per part, the same on the board picture and the parts list (both themes) */
+  --part-lock: oklch(0.62 0.19 25);
+  --part-keypad: oklch(0.6 0.17 300);
+  --part-display: oklch(0.6 0.15 255);
+  --part-leds: oklch(0.65 0.17 145);
+  --part-buzzer: oklch(0.7 0.16 60);
+  --part-presence: oklch(0.68 0.12 200);
+  --part-lights: oklch(0.78 0.15 95);
+  --part-ac: oklch(0.66 0.13 230);
+  --part-temperature: oklch(0.66 0.17 0);
+  --part-ring: oklch(0.62 0.2 330);
+  --part-status_led: oklch(0.65 0.11 170);
+  --part-ink: oklch(0.2 0.02 260); /* text and icons on a part colour: dark on every one of them, both themes */
   --chart-1: oklch(0.46 0.17 25);
   --chart-2: oklch(0.42 0.1 260);
   --chart-3: oklch(0.65 0.12 70);

@@ -10,7 +10,7 @@ import PartsEditor from "@/components/parts-editor";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { CircleAlert, Cpu, Ear, Loader2, RotateCcw, Save } from "lucide-react";
+import { Check, CircleAlert, Cpu, Ear, Loader2, RotateCcw, Save } from "lucide-react";
 
 export interface SetupDevice {
   id: string; facility_id: string; board?: string | null; config?: unknown; config_version?: number | null;
@@ -65,16 +65,23 @@ export default function RoomSetup({ device, onSaved }: { device: SetupDevice; on
   }
 
   const irReport = report?.ir;
+  // Each button is recorded exactly as the AC's own remote sends it and replayed
+  // for on / off, so any make works. The device reports which are recorded.
   const learnButtons = saved.ac?.type === "ir" && saved.ac.rx !== undefined && !dirty && (
     <span className="flex flex-wrap items-center gap-1.5">
-      <Button type="button" size="sm" variant="outline" className="h-7 gap-1 text-xs" disabled={!!busy} onClick={() => learn("on")}>
-        {busy === "learn" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Ear className="h-3.5 w-3.5" />} Learn from its remote
-      </Button>
-      {irReport?.raw_on && !irReport.raw_off && (
-        <Button type="button" size="sm" variant="outline" className="h-7 text-xs" disabled={!!busy} onClick={() => learn("off")}>
-          Unknown make: now record OFF
-        </Button>
-      )}
+      {(["on", "off"] as const).map((slot) => {
+        const done = slot === "on" ? irReport?.raw_on : irReport?.raw_off;
+        return (
+          <Button key={slot} type="button" size="sm" variant={done ? "secondary" : "outline"} className="h-7 gap-1 text-xs"
+            disabled={!!busy} onClick={() => learn(slot)}>
+            {busy === "learn" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : done ? <Check className="h-3.5 w-3.5" /> : <Ear className="h-3.5 w-3.5" />}
+            {done ? `${slot.toUpperCase()} recorded` : `Learn ${slot.toUpperCase()}`}
+          </Button>
+        );
+      })}
+      <span className="text-xs text-muted-foreground">
+        {irReport?.raw_on && irReport?.raw_off ? "Both buttons recorded: the app can switch the air-con." : "Point the AC's remote at the IR receiver, tap Learn, then press that button on the remote."}
+      </span>
     </span>
   );
 

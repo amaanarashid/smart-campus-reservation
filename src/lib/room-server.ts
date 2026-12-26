@@ -44,7 +44,7 @@ export async function authDevice(
 /** Approved bookings for a room from 1 day ago to 1 day ahead. */
 export async function roomBookings(db: SupabaseClient, facilityId: string, now: Date) {
   const { data } = await db.from("reservations")
-    .select("id, start_time, end_time, status, checked_in_at")
+    .select("id, start_time, end_time, status, checked_in_at, cancel_reason")
     .eq("facility_id", facilityId).eq("status", "approved")
     .gt("end_time", new Date(now.getTime() - 86_400_000).toISOString())
     .lt("start_time", new Date(now.getTime() + 86_400_000).toISOString())
